@@ -1,0 +1,28 @@
+# Node / Vite / TypeScript
+node_modules/
+dist/
+dist-ssr/
+*.local
+.vite/
+coverage/
+
+# Rust / Tauri v2
+src-tauri/target/
+src-tauri/gen/android/
+src-tauri/gen/apple/
+*.pdb
+
+# Environment, secrets & local patient vault test data
+.env
+.env.*
+*.sqlite
+*.db
+vault-data/
+
+# OS & IDE clutter
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.log
