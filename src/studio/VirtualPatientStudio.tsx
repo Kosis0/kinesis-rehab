@@ -1,5 +1,8 @@
 import { useState } from 'react';
+import { ExercisePreviewCard } from '../camera/ExercisePreviewCard';
 import type { StudioModeId } from '../camera/studioModes';
+import { getExerciseGuide } from '../demo/exerciseGuides';
+import { findProtocol } from '../demo/protocols';
 import { MovementLab } from '../demo/MovementLab';
 import { PainSafetyLab } from '../demo/PainSafetyLab';
 import type { DemoPersona } from '../demo/poseSynth';
@@ -14,71 +17,79 @@ const SANDBOX_TABS: ReadonlyArray<{ id: SandboxTabId; label: string }> = [
   { id: 'smoothness', label: 'Smoothness & Protocols' },
 ];
 
-const CLINICAL_PERSONAS: ReadonlyArray<{
+const DEMO_CARDS: ReadonlyArray<{
   id: DemoPersona;
   title: string;
-  tag: string;
+  bodyArea: string;
   mode: StudioModeId;
-  modeLabel: string;
   protocolId: string;
   summary: string;
-  detail: string;
   watchFor: readonly string[];
 }> = [
   {
     id: 'healthy',
-    title: 'Healthy Baseline',
-    tag: 'Reference',
+    title: 'Smooth Arm Raise',
+    bodyArea: 'Shoulders',
     mode: 'full_body',
-    modeLabel: 'Full Body',
     protocolId: 'ortho_shoulder_abduction',
-    summary: 'Smooth, balanced arm elevation to 120°.',
-    detail: 'Follows a natural minimum-jerk trajectory with steady trunk alignment and controlled lowering.',
-    watchFor: ['No posture alerts triggered', 'High movement-smoothness score', 'Consistent target holds'],
+    summary: 'See a calm, steady arm lift with even lowering and smooth tempo.',
+    watchFor: [
+      'No posture warnings appear',
+      'Clean target ring lights up at the top',
+      'Steady lowering rhythm from start to finish',
+    ],
   },
   {
     id: 'frozen_shoulder',
-    title: 'Frozen Shoulder',
-    tag: 'Orthopedic',
+    title: 'Stiff Shoulder (Shrug Demo)',
+    bodyArea: 'Shoulders',
     mode: 'full_body',
-    modeLabel: 'Full Body',
     protocolId: 'ortho_shoulder_abduction',
-    summary: 'Limited range with compensatory shoulder shrug.',
-    detail: 'As the arm elevates past 70°, the upper shoulder hikes upward along the spine axis to borrow range.',
-    watchFor: ['Amber shoulder-level guide activates', 'Gentle coaching prompt to relax the trap', 'Lower peak range logged'],
+    summary: 'Shows how KINESIS gently notices a shoulder shrug when reach feels tight.',
+    watchFor: [
+      'Soft amber guide appears near the shoulder',
+      'Calm spoken reminder to relax your shoulder',
+      'Lower comfortable target recorded automatically',
+    ],
   },
   {
     id: 'post_stroke',
-    title: 'Post-Stroke Recovery',
-    tag: 'Neuro',
+    title: 'One-Sided Recovery',
+    bodyArea: 'Full Body',
     mode: 'full_body',
-    modeLabel: 'Full Body',
     protocolId: 'neuro_bilateral_arm_raise',
-    summary: 'One-sided asymmetry with trunk lean and tremor.',
-    detail: 'Right side reaches roughly 72% of left elevation while the torso shifts laterally with mild oscillation.',
-    watchFor: ['Lower left/right symmetry score', 'Lateral torso lean cue', 'Smoothness metric flags tremor'],
+    summary: 'Demonstrates lifting both arms together when one side moves more slowly.',
+    watchFor: [
+      'Side-by-side balance cue stays easy to read',
+      'Gentle prompt if the torso starts leaning',
+      'Calm pacing encourages controlled effort',
+    ],
   },
   {
     id: 'arthritis_hand',
-    title: 'Arthritis Hand',
-    tag: 'Fine Motor',
+    title: 'Gentle Finger Taps',
+    bodyArea: 'Hands & Fingers',
     mode: 'fine_motor',
-    modeLabel: 'Hands & Fingers',
     protocolId: 'hand_thumb_opposition',
-    summary: 'Gentle curl pace with mild 6 Hz hand tremor.',
-    detail: 'Simulates slower finger-to-thumb opposition rhythm with subtle postural oscillation detected in real time.',
-    watchFor: ['Variability between finger taps', 'Active 4–12 Hz stability band', '21-point hand angle overlay'],
+    summary: 'Shows slow thumb-to-finger taps with close-up hand tracking guides.',
+    watchFor: [
+      'Clear fingertip guide markers',
+      'Relaxed tap counting without rushing',
+      'Smooth tracking even with mild tremor',
+    ],
   },
   {
     id: 'acute_pain_onset',
-    title: 'Acute Pain Guard',
-    tag: 'Safety Guard',
+    title: 'Comfort Guard Demo',
+    bodyArea: 'Shoulders',
     mode: 'full_body',
-    modeLabel: 'Full Body',
     protocolId: 'ortho_shoulder_abduction',
-    summary: 'Guarded arc with protective shrug and shift.',
-    detail: 'Stops short around 78° to demonstrate gentle safety pause handling and automatic volume reduction.',
-    watchFor: ['Protective movement pattern flagged', 'Recommended gentle deload day', 'One-tap pain check-in flow'],
+    summary: 'Shows how the app steps in gently if a movement feels guarded or too sore.',
+    watchFor: [
+      'Guarded motion triggers a calm pause option',
+      'One-tap pain pause button stays within reach',
+      'Suggests an easier session next time',
+    ],
   },
 ];
 
@@ -90,149 +101,189 @@ export interface VirtualPatientStudioProps {
     mode: StudioModeId;
     protocolId: string;
   }) => void;
+  onOpenSettings?: () => void;
 }
 
 export function VirtualPatientStudio({
   wasm,
   wasmError,
   onLaunchPersona,
+  onOpenSettings,
 }: VirtualPatientStudioProps) {
-  const [section, setSection] = useState<'personas' | 'labs'>('personas');
-  const [selectedId, setSelectedId] = useState<DemoPersona>('healthy');
+  const [expandedId, setExpandedId] = useState<DemoPersona | null>('healthy');
   const [sandboxTab, setSandboxTab] = useState<SandboxTabId>('movement');
   const [labProtocolId, setLabProtocolId] = useState('ortho_shoulder_abduction');
 
-  const selected = CLINICAL_PERSONAS.find((p) => p.id === selectedId) ?? CLINICAL_PERSONAS[0]!;
-
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-3xl">
-            Practice Lab
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-2xl font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-3xl">
+            Practice
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-secondary)]">
-            Preview realistic movement patterns or explore the underlying biomechanics engine without a camera.
+            Watch guided examples of how KINESIS coaches real movements — no camera needed.
           </p>
         </div>
-
-        <div className="inline-flex gap-1 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)] p-1" role="group" aria-label="Lab section">
+        {onOpenSettings && (
           <button
             type="button"
-            aria-pressed={section === 'personas'}
-            onClick={() => setSection('personas')}
-            className={`btn-tactile min-h-9 rounded-xl px-4 text-xs font-semibold ${
-              section === 'personas'
-                ? 'bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-xs'
-                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-            }`}
+            onClick={onOpenSettings}
+            aria-label="Open display and comfort settings"
+            className="btn-tactile flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-card)] text-[var(--ink-primary)] hover:border-[var(--border-strong)] lg:hidden"
           >
-            Virtual Patients
+            <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" aria-hidden="true">
+              <path
+                d="M10 12.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2Z"
+                stroke="currentColor"
+                strokeWidth="1.6"
+              />
+              <path
+                d="M16.2 10a6.2 6.2 0 0 0-.1-1l1.5-1.2-1.4-2.4-1.8.6a6 6 0 0 0-1.7-1L12.3 3H9.7l-.4 2a6 6 0 0 0-1.7 1l-1.8-.6-1.4 2.4L5.9 9a6.2 6.2 0 0 0 0 2l-1.5 1.2 1.4 2.4 1.8-.6a6 6 0 0 0 1.7 1l.4 2h2.6l.4-2a6 6 0 0 0 1.7-1l1.8.6 1.4-2.4-1.5-1.2a6.2 6.2 0 0 0 .1-1Z"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
-          <button
-            type="button"
-            aria-pressed={section === 'labs'}
-            onClick={() => setSection('labs')}
-            className={`btn-tactile min-h-9 rounded-xl px-4 text-xs font-semibold ${
-              section === 'labs'
-                ? 'bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-xs'
-                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-            }`}
-          >
-            Engine Labs
-          </button>
-        </div>
+        )}
       </div>
 
-      {section === 'personas' ? (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
-          {/* Clean Selectable Persona List */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {CLINICAL_PERSONAS.map((p) => {
-              const active = p.id === selected.id;
-              return (
+      {/* Self-contained Demo Cards with inline expand & instant Watch Demo CTA */}
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+        {DEMO_CARDS.map((card) => {
+          const isOpen = expandedId === card.id;
+          return (
+            <article
+              key={card.id}
+              className={`routine-card-soft flex flex-col justify-between gap-4 rounded-[24px] p-5 transition ${
+                isOpen ? 'border-[var(--accent)]' : ''
+              }`}
+            >
+              <div>
                 <button
-                  key={p.id}
                   type="button"
-                  aria-pressed={active}
-                  onClick={() => setSelectedId(p.id)}
-                  className={`btn-tactile surface-card card-interactive flex flex-col items-start rounded-[22px] p-5 text-left ${
-                    active
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                      : 'hover:border-[var(--border-strong)]'
-                  }`}
+                  aria-expanded={isOpen}
+                  onClick={() => setExpandedId(isOpen ? null : card.id)}
+                  className="w-full text-left"
                 >
-                  <div className="flex w-full items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-[var(--accent-ink)]">
-                      {p.tag}
-                    </span>
-                    <span className="text-[11px] font-medium text-[var(--ink-muted)]">
-                      {p.modeLabel}
-                    </span>
+                  <div className="text-[11px] font-bold tracking-[0.06em] text-[var(--accent-ink)] uppercase">
+                    {card.bodyArea}
                   </div>
-                  <h2 className="mt-2 text-base font-bold text-[var(--ink-primary)]">
-                    {p.title}
-                  </h2>
-                  <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                    {p.summary}
+                  <div className="mt-1.5 flex items-start justify-between gap-2">
+                    <h2 className="text-base font-extrabold tracking-[-0.02em] text-[var(--ink-primary)]">
+                      {card.title}
+                    </h2>
+                    <svg
+                      viewBox="0 0 16 16"
+                      className={`mt-1 h-4 w-4 shrink-0 text-[var(--ink-secondary)] transition-transform ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M3.5 6l4.5 4.5L12.5 6"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                    {card.summary}
                   </p>
                 </button>
-              );
-            })}
-          </div>
 
-          {/* Focused Detail & Single Primary Launch Card */}
-          <aside className="hero-stage-card flex flex-col justify-between rounded-[26px] p-6">
-            <div>
-              <span className="inline-flex rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-ink)]">
-                {selected.tag} · {selected.modeLabel}
-              </span>
-              <h2 className="mt-3 text-2xl font-bold tracking-[-0.025em] text-[var(--ink-primary)]">
-                {selected.title}
-              </h2>
-              <p className="mt-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
-                {selected.detail}
-              </p>
-
-              <div className="mt-5 border-t border-[var(--border-hairline)] pt-4">
-                <div className="mb-2.5 text-xs font-semibold text-[var(--ink-primary)]">
-                  What you’ll see live
-                </div>
-                <ul className="space-y-2">
-                  {selected.watchFor.map((item) => (
-                    <li key={item} className="flex items-start gap-2.5 text-xs text-[var(--ink-secondary)]">
-                      <span
-                        aria-hidden="true"
-                        className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-bright)]"
+                {isOpen && (() => {
+                  const proto = findProtocol(card.protocolId);
+                  const guide = getExerciseGuide(card.protocolId);
+                  return (
+                    <div className="mt-4 space-y-3 border-t border-[var(--border-hairline)] pt-3.5">
+                      <ExercisePreviewCard
+                        motionKind={guide.motionKind}
+                        title={card.title}
+                        concentricS={proto.meta.fsm.target_concentric_s}
+                        holdMs={proto.meta.fsm.hold_ms}
+                        eccentricS={proto.meta.fsm.target_eccentric_s}
+                        demoImageUrl={guide.demoImageUrl}
+                        videoUrl={guide.demoVideoUrl}
+                        compact
                       />
-                      <span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
+                      <div>
+                        <div className="mb-2 text-xs font-bold text-[var(--ink-primary)]">
+                          What you&apos;ll notice
+                        </div>
+                        <ul className="space-y-1.5">
+                          {card.watchFor.map((item) => (
+                            <li
+                              key={item}
+                              className="flex items-start gap-2 text-xs leading-snug text-[var(--ink-secondary)]"
+                            >
+                              <svg
+                                viewBox="0 0 16 16"
+                                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-ink)]"
+                                fill="none"
+                                aria-hidden="true"
+                              >
+                                <path
+                                  d="M3.2 8.4l3 3 6.6-6.8"
+                                  stroke="currentColor"
+                                  strokeWidth="2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                              <span>{item}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
-            </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                onLaunchPersona({
-                  persona: selected.id,
-                  mode: selected.mode,
-                  protocolId: selected.protocolId,
-                })
-              }
-              className="btn-tactile mt-6 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-6 text-sm font-bold text-white shadow-sm hover:bg-[var(--accent-hover)]"
-            >
-              Run in Virtual Guide →
-            </button>
-          </aside>
-        </div>
-      ) : (
-        <div className="space-y-4 rounded-[24px] bg-[#0b0f12] p-5 text-stone-100">
+              <button
+                type="button"
+                onClick={() =>
+                  onLaunchPersona({
+                    persona: card.id,
+                    mode: card.mode,
+                    protocolId: card.protocolId,
+                  })
+                }
+                className="btn-tactile inline-flex min-h-12 w-full items-center justify-center rounded-full bg-[var(--accent)] px-5 text-xs font-bold text-white hover:bg-[var(--accent-hover)]"
+              >
+                Watch Demo →
+              </button>
+            </article>
+          );
+        })}
+      </div>
+
+      {/* Collapsible Developer & Clinician Biomechanics Sandbox */}
+      <details className="surface-card rounded-[24px] p-5">
+        <summary className="cursor-pointer list-none">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-bold text-[var(--ink-primary)]">
+                Developer &amp; Biomechanics Sandbox
+              </div>
+              <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
+                Advanced live testing tools for developers and clinicians
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-[var(--accent-ink)]">Show / Hide</span>
+          </div>
+        </summary>
+
+        <div className="mt-4 space-y-4 border-t border-[var(--border-hairline)] pt-4">
           <div
             role="tablist"
             aria-label="KINESIS Engine Labs"
-            className="flex flex-wrap gap-1.5 rounded-2xl border border-[#233138] bg-[#10171a] p-1.5"
+            className="flex flex-wrap gap-1.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)] p-1"
           >
             {SANDBOX_TABS.map((t) => {
               const active = sandboxTab === t.id;
@@ -243,10 +294,10 @@ export function VirtualPatientStudio({
                   type="button"
                   aria-selected={active}
                   onClick={() => setSandboxTab(t.id)}
-                  className={`btn-tactile rounded-xl px-3.5 py-1.5 text-xs font-semibold ${
+                  className={`btn-tactile min-h-10 rounded-xl px-4 text-xs font-bold ${
                     active
-                      ? 'bg-teal-500/20 text-teal-200 ring-1 ring-teal-400/45'
-                      : 'text-stone-300 hover:bg-[#172126] hover:text-stone-100'
+                      ? 'bg-[var(--surface-card)] text-[var(--accent-ink)] shadow-xs'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
                   {t.label}
@@ -255,33 +306,35 @@ export function VirtualPatientStudio({
             })}
           </div>
 
-          {wasmError ? (
-            <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-6 text-sm text-rose-200">
-              Failed to initialize Rust/WASM engine: {wasmError}
-            </div>
-          ) : !wasm ? (
-            <div className="rounded-xl border border-[#233138] bg-[#10171a] p-10 text-center text-sm text-stone-300">
-              Loading compiled Rust/WASM engine…
-            </div>
-          ) : sandboxTab === 'movement' ? (
-            <MovementLab
-              wasm={wasm}
-              selectedProtocolId={labProtocolId}
-              onSelectProtocolId={setLabProtocolId}
-            />
-          ) : sandboxTab === 'pain' ? (
-            <PainSafetyLab wasm={wasm} />
-          ) : (
-            <SmoothnessProtocolsLab
-              wasm={wasm}
-              onOpenInLab={(pid) => {
-                setLabProtocolId(pid);
-                setSandboxTab('movement');
-              }}
-            />
-          )}
+          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[#0b0f12] p-4 text-stone-100 sm:p-5">
+            {wasmError ? (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-6 text-sm text-rose-200">
+                Failed to initialize Rust/WASM engine: {wasmError}
+              </div>
+            ) : !wasm ? (
+              <div className="rounded-xl border border-[#233138] bg-[#10171a] p-10 text-center text-sm text-stone-300">
+                Loading compiled Rust/WASM engine…
+              </div>
+            ) : sandboxTab === 'movement' ? (
+              <MovementLab
+                wasm={wasm}
+                selectedProtocolId={labProtocolId}
+                onSelectProtocolId={setLabProtocolId}
+              />
+            ) : sandboxTab === 'pain' ? (
+              <PainSafetyLab wasm={wasm} />
+            ) : (
+              <SmoothnessProtocolsLab
+                wasm={wasm}
+                onOpenInLab={(pid) => {
+                  setLabProtocolId(pid);
+                  setSandboxTab('movement');
+                }}
+              />
+            )}
+          </div>
         </div>
-      )}
+      </details>
     </div>
   );
 }

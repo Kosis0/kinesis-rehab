@@ -115,7 +115,8 @@ export function OnboardingDialog({ open, onComplete, onClose }: OnboardingDialog
         e.preventDefault();
         onClose();
       }}
-      onClose={() => {
+      onClose={(e) => {
+        if (e.target !== dialogRef.current) return;
         onClose?.();
       }}
       className="kinesis-dialog studio-card m-auto max-h-[92vh] w-[min(95vw,640px)] overflow-y-auto rounded-[28px] p-6 text-[var(--ink-primary)] sm:p-7"

@@ -9,8 +9,6 @@ import { useAccessibility } from '../accessibility/AccessibilityContext';
 import {
   loadCloudTtsSettings,
   type CloudTtsSettings,
-  type NeuralVoiceId,
-  type VoiceEngineMode,
 } from '../audio/cloudTtsClient';
 import { SonificationEngine } from '../audio/sonification';
 import { SpeechBridge, type VoiceProviderStatus } from '../audio/speechBridge';
@@ -62,7 +60,11 @@ import type {
 } from '../vision/types';
 import { VisionClient } from '../vision/visionClient';
 import { DualTaskOverlay } from './DualTaskOverlay';
+import { ExercisePickerSheet } from './ExercisePickerSheet';
 import { ExercisePreviewCard } from './ExercisePreviewCard';
+import { useAppSettings } from '../settings/appSettings';
+import { triggerHaptic } from '../utils/haptics';
+import { useWorkoutWakeLock } from '../utils/wakeLock';
 import {
   createInitialWorkoutState,
   finishWorkoutEarly,
@@ -130,9 +132,10 @@ export interface LiveCameraStudioProps {
   initialMode?: StudioModeId;
   initialPersona?: DemoPersona;
   initialRoutineId?: string;
-  autoLaunch?: 'camera' | 'virtual' | 'paced_timer' | null;
+  autoLaunch?: 'camera' | 'virtual' | 'paced_timer' | 'preview' | null;
   onAutoLaunchHandled?: () => void;
   onSessionLogged?: (decision: DoseDecision) => void;
+  onOpenGlobalSettings?: () => void;
 }
 
 interface RoutineTransitionState {
@@ -190,7 +193,10 @@ function isMobileRuntime(): boolean {
 function getPreferredCaptureWidth(mode: StudioModeId, thermalStep = 0): number {
   const step = Math.max(0, Math.min(2, thermalStep));
   if (isMobileRuntime()) {
-    // Mobile tensor-matched resolution: cuts pixel transfer & GPU work ~2.6× vs 416px
+    // Match MediaPipe's internal 192x192 hand palm detector & 256x256 pose tensors directly on mobile
+    if (mode === 'fine_motor') {
+      return ([192, 160, 144] as const)[step]!;
+    }
     return ([256, 224, 192] as const)[step]!;
   }
   if (mode === 'fine_motor' || mode === 'complete') {
@@ -256,8 +262,10 @@ export function LiveCameraStudio({
   autoLaunch = null,
   onAutoLaunchHandled,
   onSessionLogged,
+  onOpenGlobalSettings,
 }: LiveCameraStudioProps) {
   const { settings: a11y } = useAccessibility();
+  const [appSettings] = useAppSettings();
 
   const initialRoutineObj = initialRoutineId ? findWorkoutRoutine(initialRoutineId) : null;
   const initialFirstRoutineItem = initialRoutineObj?.items[0] ?? null;
@@ -287,10 +295,6 @@ export function LiveCameraStudio({
   const guide = useMemo(() => getExerciseGuide(protocol.id), [protocol.id]);
   const compensationPillMap = useMemo(() => buildCompensationPillMap(protocol.id), [protocol.id]);
   const modeDef = useMemo(() => getStudioMode(studioMode), [studioMode]);
-  const modeProtocols = useMemo(
-    () => getProtocolsForMode(studioMode, ALL_PROTOCOLS),
-    [studioMode],
-  );
 
   const [activeSide, setActiveSide] = useState<ActiveSide>(
     protocol.id === 'neuro_bilateral_arm_raise' ? 'bilateral' : 'left',
@@ -299,7 +303,7 @@ export function LiveCameraStudio({
   const effectiveTargetRom = targetRomOverride ?? protocol.meta.fsm.target_deg;
 
   // Smart Tracking settings & state (initial posture synced from persisted onboarding preference)
-  const [autoSideDetect, setAutoSideDetect] = useState(true);
+  const [autoSideDetect] = useState(true);
   const [postureMode, setPostureMode] = useState<PostureSupportMode>(() => {
     try {
       return loadClinicalStore().preferredPosture;
@@ -307,7 +311,7 @@ export function LiveCameraStudio({
       return 'auto';
     }
   });
-  const [reactivePacer, setReactivePacer] = useState(true);
+  const [reactivePacer] = useState(true);
   const [detectedSeated, setDetectedSeated] = useState(false);
   const [tempFeedbackBadge, setTempFeedbackBadge] = useState<PhaseFeedbackBadge | null>(null);
   const [fineMotorProgress, setFineMotorProgress] = useState(0);
@@ -352,7 +356,7 @@ export function LiveCameraStudio({
   const [mirrored, setMirrored] = useState(true);
   const [showOverlay, setShowOverlay] = useState(true);
   const [overlayStyle, setOverlayStyle] = useState<OverlayStyle>('guided');
-  const [enableGestures, setEnableGestures] = useState(false);
+  const [enableGestures, setEnableGestures] = useState(() => appSettings.enableGestures);
   const [paused, setPaused] = useState(false);
   const [safetyPaused, setSafetyPaused] = useState(false);
   const [safetyReason, setSafetyReason] = useState<string>('');
@@ -364,6 +368,7 @@ export function LiveCameraStudio({
   const [tenFootMode, setTenFootMode] = useState(false);
   const [pacerEnabled, setPacerEnabled] = useState(true);
   const [dualTaskOpen, setDualTaskOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsOpenRef = useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
@@ -384,16 +389,16 @@ export function LiveCameraStudio({
   });
 
   // Camera devices & errors
-  const [devices, setDevices] = useState<CameraDeviceInfo[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [, setDevices] = useState<CameraDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(() => appSettings.cameraDeviceId);
   const [cameraError, setCameraError] = useState<CameraError | null>(null);
   const [workerError, setWorkerError] = useState<VisionWorkerError | null>(null);
 
   // Worker & model loading state (default to Fast `lite` for smooth FPS)
   const [loadProgress, setLoadProgress] = useState<ModelLoadProgress | null>(null);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
-  const [preferredTier, setPreferredTier] = useState<VisionTier>('lite');
-  const [preferredDelegate, setPreferredDelegate] = useState<VisionDelegate>('GPU');
+  const [preferredTier, setPreferredTier] = useState<VisionTier>(() => appSettings.trackingQuality);
+  const [preferredDelegate, setPreferredDelegate] = useState<VisionDelegate>(() => appSettings.trackingHardware);
 
   // Throttled HUD telemetry state (~4 Hz for continuous numbers; discrete events flush immediately)
   const [hudOutput, setHudOutput] = useState<VisionFrameOutput | null>(null);
@@ -433,10 +438,10 @@ export function LiveCameraStudio({
   const [voiceVerbosity, setVoiceVerbosity] = useState<VoiceCoachVerbosity>(() =>
     loadVoiceCoachVerbosity(),
   );
-  const [cloudTtsSettings, setCloudTtsSettings] = useState<CloudTtsSettings>(() =>
+  const [, setCloudTtsSettings] = useState<CloudTtsSettings>(() =>
     loadCloudTtsSettings(),
   );
-  const [voiceProviderStatus, setVoiceProviderStatus] = useState<VoiceProviderStatus>(() => ({
+  const [, setVoiceProviderStatus] = useState<VoiceProviderStatus>(() => ({
     engineMode: loadCloudTtsSettings().engineMode,
     providerStatus: 'idle',
     memoryEntries: 0,
@@ -678,6 +683,7 @@ export function LiveCameraStudio({
       setCueBanner({ text: reason, phaseLabel: 'Paused', tone: 'rose' });
       sonificationRef.current?.silence();
       sonificationRef.current?.playSafetyPause();
+      triggerHaptic('safety', { disabled: a11y.calmMotion });
       announce(reason, 'assertive');
       voiceCoachRef.current?.speakSafetyPause(
         spokenText ?? 'Session paused for your comfort. Take a calm breath.',
@@ -759,6 +765,7 @@ export function LiveCameraStudio({
           }
 
           voiceCoachRef.current?.speakWorkoutComplete();
+          triggerHaptic('set_complete', { disabled: a11y.calmMotion });
           setRoutineTransition(null);
           setRoutineTransitionCountdown(null);
           setRoutineCompleteOpen(true);
@@ -767,10 +774,12 @@ export function LiveCameraStudio({
         }
 
         voiceCoachRef.current?.speakWorkoutComplete();
+        triggerHaptic('set_complete', { disabled: a11y.calmMotion });
         setCheckInOpen(true);
         announce('Workout complete — great job today.');
       } else if (res.setCompleted) {
         sonificationRef.current?.silence();
+        triggerHaptic('set_complete', { disabled: a11y.calmMotion });
         const kr = buildPostSetKrSummary(
           currentSetRepsRef.current,
           workoutRef.current.repsPerSet,
@@ -890,9 +899,11 @@ export function LiveCameraStudio({
               setWorkout(framingTick.state);
             }
             if (framingTick.startedCountdown) {
+              triggerHaptic('tick', { disabled: a11y.calmMotion });
               voiceCoachRef.current?.speakCountdownStart();
               announce('Great framing — starting in 3, 2, 1.');
             } else if (framingTick.completedCountdown) {
+              triggerHaptic('set_complete', { disabled: a11y.calmMotion });
               sonificationRef.current?.playCalibrationDone();
               setCueBanner({
                 text: curGuide.phaseCues.ascent,
@@ -956,6 +967,7 @@ export function LiveCameraStudio({
             currentSetRepsRef.current.push(output.completedRep);
             setReps((prev) => [...prev.slice(-29), output.completedRep!]);
             sonificationRef.current?.playRepComplete();
+            triggerHaptic('rep', { disabled: a11y.calmMotion });
 
             const eccentricCollapse = output.completedRep.trajectory_quality.eccentric_collapse;
             const repResult = recordCompletedRep(curWorkout);
@@ -1008,6 +1020,7 @@ export function LiveCameraStudio({
               hasDiscreteEvent = true;
               rendererStateRef.current.repPulseStartMs = now;
               sonificationRef.current?.playRepComplete();
+              triggerHaptic('rep', { disabled: a11y.calmMotion });
               const repResult = recordCompletedRep(curWorkout);
               setWorkout(repResult.state);
               voiceCoachRef.current?.onRepCompleted({
@@ -1353,10 +1366,11 @@ export function LiveCameraStudio({
 
       try {
         const mobile = isMobileRuntime();
+        const isHandMode = studioModeRef.current === 'fine_motor';
         const stream = await startCameraStream({
           deviceId: deviceIdOverride ?? (selectedDeviceId || undefined),
-          width: mobile ? 640 : 1280,
-          height: mobile ? 480 : 720,
+          width: mobile ? (isHandMode ? 480 : 640) : 1280,
+          height: mobile ? (isHandMode ? 360 : 480) : 720,
           frameRate: 30,
         });
         if (camGen !== cameraGenRef.current) {
@@ -1639,49 +1653,6 @@ export function LiveCameraStudio({
     }
   }, []);
 
-  const handleSelectStudioMode = useCallback(
-    (nextMode: StudioModeId) => {
-      const def = getStudioMode(nextMode);
-      const nextProto = findProtocol(def.defaultProtocolId);
-      const nextGuide = getExerciseGuide(nextProto.id);
-      const nextSide: ActiveSide =
-        nextProto.id === 'neuro_bilateral_arm_raise'
-          ? 'bilateral'
-          : nextProto.meta.bilateral
-            ? activeSideRef.current
-            : 'left';
-
-      activeRoutineRef.current = null;
-      routineProgressRef.current = null;
-      setActiveRoutine(null);
-      setRoutineProgress(null);
-      setRoutineTransition(null);
-      setRoutineTransitionCountdown(null);
-      setRoutineCompleteOpen(false);
-      setStudioMode(nextMode);
-      setProtocolId(nextProto.id);
-      setActiveSide(nextSide);
-      setTargetRomOverride(null);
-      setSafetyPaused(false);
-      clearTelemetryState();
-      setWorkout(createInitialWorkoutState(readInitialVolumeForProtocol(nextProto.id)));
-      setCueBanner({ text: nextGuide.phaseCues.setup, phaseLabel: 'Ready', tone: 'neutral' });
-
-      if (visionClientRef.current) {
-        visionClientRef.current.setInferenceWidth(getPreferredCaptureWidth(nextMode, 0));
-        visionClientRef.current.setProtocol(
-          nextProto.raw,
-          nextMode,
-          nextSide,
-          null,
-          enableGesturesRef.current,
-        );
-      }
-      announce(`Switched to ${def.label}.`);
-    },
-    [announce, clearTelemetryState],
-  );
-
   const handleSelectProtocol = useCallback(
     (nextId: string) => {
       const nextProto = findProtocol(nextId);
@@ -1728,14 +1699,6 @@ export function LiveCameraStudio({
     [announce, clearTelemetryState],
   );
 
-  const handleToggleEnableGestures = useCallback(() => {
-    setEnableGestures((prev) => {
-      const next = !prev;
-      visionClientRef.current?.setGestures(next);
-      return next;
-    });
-  }, []);
-
   const handleChangeVoiceVerbosity = useCallback((next: VoiceCoachVerbosity) => {
     setVoiceVerbosity(next);
     saveVoiceCoachVerbosity(next);
@@ -1751,38 +1714,6 @@ export function LiveCameraStudio({
       return next;
     });
   }, []);
-
-  const handleChangeVoiceEngineMode = useCallback(
-    (engineMode: VoiceEngineMode) => {
-      const bridge = speechBridgeRef.current;
-      if (bridge) {
-        const updated = bridge.updateCloudTtsSettings({ engineMode });
-        setCloudTtsSettings(updated);
-        setVoiceProviderStatus(bridge.getVoiceProviderStatus());
-        if (engineMode === 'cloud_neural') {
-          prewarmSessionVoice(guideRef.current);
-        }
-      } else {
-        setCloudTtsSettings((prev) => ({ ...prev, engineMode }));
-      }
-    },
-    [prewarmSessionVoice],
-  );
-
-  const handleChangeNeuralVoiceId = useCallback(
-    (voiceId: NeuralVoiceId) => {
-      const bridge = speechBridgeRef.current;
-      if (bridge) {
-        const updated = bridge.updateCloudTtsSettings({ voiceId, engineMode: 'cloud_neural' });
-        setCloudTtsSettings(updated);
-        setVoiceProviderStatus(bridge.getVoiceProviderStatus());
-        prewarmSessionVoice(guideRef.current);
-      } else {
-        setCloudTtsSettings((prev) => ({ ...prev, voiceId, engineMode: 'cloud_neural' }));
-      }
-    },
-    [prewarmSessionVoice],
-  );
 
   const handleChangeSide = useCallback((side: ActiveSide) => {
     setActiveSide(side);
@@ -1817,31 +1748,6 @@ export function LiveCameraStudio({
       announce('Neutral posture baseline saved.');
     }
   }, [announce]);
-
-  const handleSelectDevice = useCallback(
-    (deviceId: string) => {
-      setSelectedDeviceId(deviceId);
-      if (stageModeRef.current === 'camera') {
-        void startCamera(deviceId);
-      }
-    },
-    [startCamera],
-  );
-
-  const handleChangeTier = useCallback((tier: VisionTier) => {
-    setPreferredTier(tier);
-    visionClientRef.current?.setTier(tier);
-  }, []);
-
-  const handleChangeDelegate = useCallback((delegate: VisionDelegate) => {
-    setPreferredDelegate(delegate);
-    visionClientRef.current?.setDelegate(delegate);
-  }, []);
-
-  const handleSimulateContextLost = useCallback(() => {
-    if (stageModeRef.current === 'standby') return;
-    visionClientRef.current?.simulateContextLost();
-  }, []);
 
   const handleChangeSonificationMode = useCallback((mode: SonificationMode) => {
     sonificationRef.current?.unlock();
@@ -2038,6 +1944,7 @@ export function LiveCameraStudio({
 
       if (res.repCompleted) {
         sonificationRef.current?.playRepComplete();
+        triggerHaptic('rep', { disabled: a11y.calmMotion });
         voiceCoachRef.current?.onRepCompleted({
           repInSet: res.state.stage === 'rest' ? cur.repsPerSet : res.state.repInSet,
           repsPerSet: cur.repsPerSet,
@@ -2179,6 +2086,47 @@ export function LiveCameraStudio({
     ],
   });
 
+  // Sync global App Settings (Settings sheet) live into active camera / voice session
+  useEffect(() => {
+    setVoiceVerbosity(appSettings.voiceVerbosity);
+    voiceCoachRef.current?.setVerbosity(appSettings.voiceVerbosity);
+  }, [appSettings.voiceVerbosity]);
+
+  useEffect(() => {
+    setCloudTtsSettings((prev) => ({
+      ...prev,
+      engineMode: appSettings.voiceEngineMode,
+      voiceId: appSettings.neuralVoiceId,
+    }));
+    const bridge = speechBridgeRef.current;
+    if (bridge) {
+      bridge.updateCloudTtsSettings({
+        engineMode: appSettings.voiceEngineMode,
+        voiceId: appSettings.neuralVoiceId,
+      });
+      setVoiceProviderStatus(bridge.getVoiceProviderStatus());
+    }
+  }, [appSettings.voiceEngineMode, appSettings.neuralVoiceId]);
+
+  useEffect(() => {
+    setEnableGestures(appSettings.enableGestures);
+    visionClientRef.current?.setGestures(appSettings.enableGestures);
+  }, [appSettings.enableGestures]);
+
+  useEffect(() => {
+    setPreferredTier(appSettings.trackingQuality);
+    visionClientRef.current?.setTier(appSettings.trackingQuality);
+  }, [appSettings.trackingQuality]);
+
+  useEffect(() => {
+    setPreferredDelegate(appSettings.trackingHardware);
+    visionClientRef.current?.setDelegate(appSettings.trackingHardware);
+  }, [appSettings.trackingHardware]);
+
+  useEffect(() => {
+    setSelectedDeviceId(appSettings.cameraDeviceId);
+  }, [appSettings.cameraDeviceId]);
+
   // Honor 1-click launch intents from TodayHomeView / VirtualPatientStudio
   useEffect(() => {
     if (!autoLaunch) return;
@@ -2233,6 +2181,24 @@ export function LiveCameraStudio({
     if (autoLaunch === 'camera') void startCamera(undefined, launchVolume);
     else if (autoLaunch === 'virtual') startVirtualMirror(launchVolume);
     else if (autoLaunch === 'paced_timer') startPacedTimer(launchVolume);
+    else if (autoLaunch === 'preview') {
+      stopCameraTracks();
+      disposeVisionClient();
+      clearTelemetryState();
+      setStageMode('standby');
+      setPaused(false);
+      setSafetyPaused(false);
+      setWorkout(
+        createInitialWorkoutState(
+          launchVolume ?? readInitialVolumeForProtocol(protocolRef.current.id),
+        ),
+      );
+      setCueBanner({
+        text: guideRef.current.phaseCues.setup,
+        phaseLabel: 'Ready',
+        tone: 'neutral',
+      });
+    }
     onAutoLaunchHandled?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoLaunch]);
@@ -2354,6 +2320,7 @@ export function LiveCameraStudio({
       : null;
 
   const showLiveStage = workout.stage !== 'preview';
+  useWorkoutWakeLock(showLiveStage && !paused && !safetyPaused);
 
   return (
     <div className="space-y-3">
@@ -2364,62 +2331,96 @@ export function LiveCameraStudio({
         {assertiveAnnouncement}
       </div>
 
-      {/* STAGE 1: PREVIEW / READY STAGE */}
+      {/* STAGE 1: PREVIEW / READY STAGE (Mobile-first: animation above fold, PC: 2-column side-by-side) */}
       {workout.stage === 'preview' && (
-        <section className="hero-stage-card rounded-[28px] p-5 sm:p-8">
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {activeRoutine && (
-                <span className="rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1 text-xs font-bold text-[var(--accent-ink)]">
-                  {activeRoutine.title} · {activeRoutine.items.length} exercises
-                </span>
-              )}
-              <span className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--accent-ink)]">
-                {modeDef.label}
-              </span>
-              <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-well)] px-3 py-1 text-xs font-medium text-[var(--ink-secondary)]">
-                {workout.totalSets} sets × {workout.repsPerSet} reps · ~
-                {activeRoutine ? activeRoutine.estimatedMinutes : guide.estimatedMinutes} min
-              </span>
-            </div>
+        <section className="hero-stage-card rounded-[28px] p-4 sm:p-7 lg:p-8">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 sm:mb-5">
+            <p className="text-xs font-semibold text-[var(--ink-secondary)]">
+              {activeRoutine ? `${activeRoutine.title} · ` : ''}
+              {workout.totalSets} sets × {workout.repsPerSet} reps · ~
+              {activeRoutine ? activeRoutine.estimatedMinutes : guide.estimatedMinutes} min
+            </p>
 
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="btn-tactile inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-well)]"
-            >
-              Change Exercise &amp; Settings
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRedFlagOpen(true)}
+                className="btn-tactile inline-flex min-h-11 items-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-well)] px-3.5 text-xs font-semibold text-[var(--ink-primary)] hover:border-[var(--border-strong)] sm:px-4"
+              >
+                Safety Check
+              </button>
+              <button
+                type="button"
+                onClick={() => setPickerOpen(true)}
+                className="btn-tactile inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-3.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)] sm:px-4"
+              >
+                Switch Exercise
+              </button>
+              {onOpenGlobalSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenGlobalSettings}
+                  aria-label="Open display and comfort settings"
+                  className="btn-tactile flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-card)] text-[var(--ink-primary)] hover:border-[var(--border-strong)] lg:hidden"
+                >
+                  <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" aria-hidden="true">
+                    <path
+                      d="M10 12.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2Z"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                    />
+                    <path
+                      d="M16.2 10a6.2 6.2 0 0 0-.1-1l1.5-1.2-1.4-2.4-1.8.6a6 6 0 0 0-1.7-1L12.3 3H9.7l-.4 2a6 6 0 0 0-1.7 1l-1.8-.6-1.4 2.4L5.9 9a6.2 6.2 0 0 0 0 2l-1.5 1.2 1.4 2.4 1.8-.6a6 6 0 0 0 1.7 1l.4 2h2.6l.4-2a6 6 0 0 0 1.7-1l1.8.6 1.4-2.4-1.5-1.2a6.2 6.2 0 0 0 .1-1Z"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(0,1fr)_360px]">
-            <div className="space-y-5">
+          <div className="grid grid-cols-1 items-center gap-5 lg:grid-cols-[minmax(0,1fr)_410px] lg:gap-8">
+            <div className="order-last space-y-4 lg:order-first lg:space-y-5">
               <div>
-                <h1 className="text-3xl leading-[1.08] font-bold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-4xl">
+                <h1 className="text-[1.7rem] leading-[1.1] font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-4xl">
                   {guide.plainTitle}
                 </h1>
-                <p className="mt-2 max-w-xl text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-base">
+                <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-base">
                   {guide.tagline}
                 </p>
               </div>
 
-              <ol className="space-y-2.5">
-                {guide.setupSteps.map((step, idx) => (
-                  <li
-                    key={idx}
-                    className="flex items-start gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)]/70 p-3.5 text-sm text-[var(--ink-primary)]"
-                  >
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] font-mono text-xs font-bold text-white">
-                      {idx + 1}
-                    </span>
-                    <span className="pt-0.5 leading-snug">{step}</span>
-                  </li>
-                ))}
-              </ol>
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+                <button
+                  type="button"
+                  onClick={() => void startCamera()}
+                  className="btn-tactile inline-flex min-h-14 w-full items-center justify-center gap-2.5 rounded-full bg-[var(--accent)] px-8 text-base font-bold text-white shadow-sm hover:bg-[var(--accent-hover)] sm:w-auto"
+                >
+                  <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" aria-hidden="true">
+                    <rect x="2.5" y="5" width="10.5" height="10" rx="2" stroke="currentColor" strokeWidth="1.7" />
+                    <path d="m13 8.5 4.5-2.5v8L13 11.5" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+                  </svg>
+                  Start with Camera
+                </button>
 
-              <p className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-soft)] px-4 py-2.5 text-xs font-medium text-[var(--amber-ink)]">
-                Tip: {guide.commonMistake}
-              </p>
+                <button
+                  type="button"
+                  onClick={startPacedTimer.bind(null, undefined)}
+                  className="btn-tactile inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-6 text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)] sm:w-auto"
+                >
+                  No-Camera Paced Timer
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => startVirtualMirror()}
+                  className="btn-tactile inline-flex min-h-11 items-center justify-center rounded-full px-4 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-well)] hover:text-[var(--ink-primary)]"
+                >
+                  Virtual Preview
+                </button>
+              </div>
 
               {(cameraError || workerError) && (
                 <div
@@ -2433,57 +2434,48 @@ export function LiveCameraStudio({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => void startCamera()}
-                  className="btn-tactile inline-flex min-h-14 items-center gap-2.5 rounded-full bg-[var(--accent)] px-8 text-base font-bold text-white shadow-sm hover:bg-[var(--accent-hover)]"
-                >
-                  <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" aria-hidden="true">
-                    <rect x="2.5" y="5" width="10.5" height="10" rx="2" stroke="currentColor" strokeWidth="1.7" />
-                    <path d="m13 8.5 4.5-2.5v8L13 11.5" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-                  </svg>
-                  Start with Camera
-                </button>
+              <ol className="space-y-2">
+                {guide.setupSteps.map((step, idx) => (
+                  <li
+                    key={idx}
+                    className="flex items-start gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)]/70 p-3 text-sm text-[var(--ink-primary)] sm:p-3.5"
+                  >
+                    <span className="flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] font-mono text-xs font-bold text-white">
+                      {idx + 1}
+                    </span>
+                    <span className="pt-0.5 leading-snug">{step}</span>
+                  </li>
+                ))}
+              </ol>
 
-                <button
-                  type="button"
-                  onClick={startPacedTimer.bind(null, undefined)}
-                  className="btn-tactile inline-flex min-h-14 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-6 text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)]"
-                >
-                  No-Camera Paced Timer
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => startVirtualMirror()}
-                  className="btn-tactile inline-flex min-h-11 items-center rounded-full px-4 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-well)] hover:text-[var(--ink-primary)]"
-                >
-                  Virtual Preview
-                </button>
-              </div>
+              <p className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-soft)] px-4 py-2.5 text-xs font-medium text-[var(--amber-ink)]">
+                Tip: {guide.commonMistake}
+              </p>
             </div>
 
-            <ExercisePreviewCard
-              motionKind={guide.motionKind}
-              title={guide.plainTitle}
-              concentricS={protocol.meta.fsm.target_concentric_s}
-              holdMs={protocol.meta.fsm.hold_ms}
-              eccentricS={protocol.meta.fsm.target_eccentric_s}
-              calmMotion={reducedMotion || a11y.calmMotion}
-            />
+            <div className="order-first lg:order-last">
+              <ExercisePreviewCard
+                motionKind={guide.motionKind}
+                title={guide.plainTitle}
+                concentricS={protocol.meta.fsm.target_concentric_s}
+                holdMs={protocol.meta.fsm.hold_ms}
+                eccentricS={protocol.meta.fsm.target_eccentric_s}
+                calmMotion={reducedMotion || a11y.calmMotion}
+                videoUrl={guide.demoVideoUrl}
+              />
+            </div>
           </div>
         </section>
       )}
 
-      {/* STAGES 2, 3, 4: FULL-BLEED DISTRACTION-FREE VIEWPORT (~85-90% of screen) */}
+      {/* STAGES 2, 3, 4: FULL-BLEED ON MOBILE (<1024px), CINEMA VIEWPORT ON PC (lg+) */}
       <div
         ref={stageRef}
-        className={`studio-card relative w-full overflow-hidden rounded-[26px] ${
+        className={
           showLiveStage
-            ? 'min-h-[480px] h-[calc(100vh-118px)] max-h-[860px]'
-            : 'pointer-events-none fixed -left-[9999px] h-[360px] w-[640px] opacity-0'
-        }`}
+            ? 'fixed inset-0 z-50 h-[100dvh] w-full overflow-hidden bg-slate-950 lg:studio-card lg:relative lg:inset-auto lg:z-auto lg:h-[calc(100dvh-96px)] lg:min-h-[520px] lg:max-h-[880px] lg:rounded-[26px]'
+            : 'pointer-events-none fixed -left-[9999px] top-0 h-0 w-0 overflow-hidden opacity-0'
+        }
       >
         {/* Crisp HD Live Webcam Feed */}
         <video
@@ -2519,6 +2511,8 @@ export function LiveCameraStudio({
                 calmMotion={reducedMotion || a11y.calmMotion}
                 forcedPhase={workout.pacerPhase}
                 forcedProgress={workout.pacerPhaseProgress}
+                demoImageUrl={guide.demoImageUrl}
+                videoUrl={guide.demoVideoUrl}
               />
             </div>
           </div>
@@ -2526,9 +2520,8 @@ export function LiveCameraStudio({
 
         {/* STAGE 2: FIND YOUR FRAME CONTROLS */}
         {workout.stage === 'framing' && (
-          <div className="pointer-events-none absolute inset-x-4 top-4 z-20 flex flex-wrap items-center justify-between gap-2">
-            <span className="stage-glass pointer-events-auto inline-flex min-h-11 items-center gap-2 rounded-full px-4 text-xs font-bold text-white">
-              <span className="h-2.5 w-2.5 rounded-full bg-amber-400" aria-hidden="true" />
+          <div className="pointer-events-none absolute inset-x-4 top-[max(env(safe-area-inset-top,0px),16px)] z-20 flex flex-wrap items-center justify-between gap-2">
+            <span className="stage-glass pointer-events-auto inline-flex min-h-11 items-center rounded-full px-4 text-xs font-bold text-white">
               Find Your Frame
             </span>
 
@@ -2756,25 +2749,32 @@ export function LiveCameraStudio({
         )}
       </div>
 
-      {/* SLIDE-OVER SETTINGS & CLINICIAN DRAWER */}
+      {/* DEDICATED PLAIN-ENGLISH EXERCISE PICKER SHEET */}
+      <ExercisePickerSheet
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        allProtocols={ALL_PROTOCOLS}
+        selectedProtocolId={protocol.id}
+        onSelectProtocol={handleSelectProtocol}
+        routines={WORKOUT_ROUTINES}
+        activeRoutineId={activeRoutine?.id ?? null}
+        onSelectRoutine={handleSelectRoutine}
+      />
+
+      {/* STREAMLINED WORKOUT OPTIONS DRAWER */}
       <SessionSettingsDrawer
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         side={a11y.hemineglect === 'left' ? 'left' : 'right'}
         stageActive={showLiveStage}
         studioMode={studioMode}
-        onSelectStudioMode={handleSelectStudioMode}
-        modeProtocols={modeProtocols}
-        allProtocols={ALL_PROTOCOLS}
         protocol={protocol}
-        onSelectProtocol={handleSelectProtocol}
-        routines={WORKOUT_ROUTINES}
-        activeRoutineId={activeRoutine?.id ?? null}
-        onSelectRoutine={handleSelectRoutine}
+        onOpenExercisePicker={() => {
+          setSettingsOpen(false);
+          setPickerOpen(true);
+        }}
         activeSide={activeSide}
         onChangeSide={handleChangeSide}
-        autoSideDetect={autoSideDetect}
-        onToggleAutoSideDetect={() => setAutoSideDetect((v) => !v)}
         postureMode={postureMode}
         onChangePostureMode={(m) => {
           setPostureMode(m);
@@ -2782,12 +2782,6 @@ export function LiveCameraStudio({
             detectedSeatedRef.current = m === 'seated_desk';
             setDetectedSeated(m === 'seated_desk');
           }
-        }}
-        reactivePacer={reactivePacer}
-        onToggleReactivePacer={() => {
-          reactivePacerEngineRef.current.reset();
-          pacerStartMsRef.current = 0;
-          setReactivePacer((v) => !v);
         }}
         targetRomDeg={effectiveTargetRom}
         defaultTargetRomDeg={protocol.meta.fsm.target_deg}
@@ -2807,14 +2801,8 @@ export function LiveCameraStudio({
         onToggleDualTaskOpen={() => setDualTaskOpen((v) => !v)}
         isFullscreen={isFullscreen}
         onToggleFullscreen={() => void handleToggleFullscreen()}
-        enableGestures={enableGestures}
-        onToggleEnableGestures={handleToggleEnableGestures}
         voiceVerbosity={voiceVerbosity}
         onChangeVoiceVerbosity={handleChangeVoiceVerbosity}
-        cloudTtsSettings={cloudTtsSettings}
-        voiceProviderStatus={voiceProviderStatus}
-        onChangeVoiceEngineMode={handleChangeVoiceEngineMode}
-        onChangeNeuralVoiceId={handleChangeNeuralVoiceId}
         sonificationConfig={sonificationConfig}
         onChangeSonificationMode={handleChangeSonificationMode}
         onChangeSonificationVolume={handleChangeSonificationVolume}
@@ -2829,17 +2817,6 @@ export function LiveCameraStudio({
         reps={reps}
         metrics={settingsOpen ? hudOutput?.metrics ?? null : null}
         primaryAngleDeg={telemetry?.primary_angle_deg ?? 0}
-        virtualPersona={virtualPersona}
-        onChangeVirtualPersona={setVirtualPersona}
-        onLaunchVirtualPreview={() => startVirtualMirror()}
-        devices={devices}
-        selectedDeviceId={selectedDeviceId}
-        onSelectDevice={handleSelectDevice}
-        preferredTier={preferredTier}
-        onChangeTier={handleChangeTier}
-        preferredDelegate={preferredDelegate}
-        onChangeDelegate={handleChangeDelegate}
-        onSimulateContextLost={handleSimulateContextLost}
         onStopSession={stopSession}
       />
 

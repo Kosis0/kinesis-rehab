@@ -137,7 +137,10 @@ export function PostSessionCheckInDialog({
       ref={dialogRef}
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby={titleId}
-      onClose={onClose}
+      onClose={(e) => {
+        if (e.target !== dialogRef.current) return;
+        onClose();
+      }}
       className="kinesis-dialog studio-card m-auto w-[min(95vw,560px)] max-h-[90vh] overflow-y-auto rounded-2xl p-6 text-[var(--ink-primary)]"
     >
       <div className="flex items-start justify-between gap-3 border-b border-[var(--border-hairline)] pb-3.5">

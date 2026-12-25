@@ -109,6 +109,13 @@ export const THEME_LABELS: Record<ClinicalTheme, string> = {
   high_contrast: 'High Contrast',
 };
 
+const THEME_META_COLORS: Record<ClinicalTheme, string> = {
+  light: '#f4f3ef',
+  dark: '#090c0f',
+  photophobia: '#16110c',
+  high_contrast: '#000000',
+};
+
 export function AccessibilityProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<AccessibilitySettings>(loadInitialSettings);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -120,6 +127,11 @@ export function AccessibilityProvider({ children }: { children: ReactNode }) {
     root.dataset.textScale = settings.textScale;
     root.dataset.calmMotion = settings.calmMotion ? 'true' : 'false';
     root.dataset.solidSurfaces = settings.solidSurfaces ? 'true' : 'false';
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', THEME_META_COLORS[settings.theme]);
+    }
 
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));

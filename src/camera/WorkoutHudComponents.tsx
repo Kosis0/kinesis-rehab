@@ -23,7 +23,7 @@ export interface WorkoutTopBarProps {
   paused: boolean;
   safetyPaused: boolean;
   statusLabel: string;
-  statusDot: string;
+  statusDot?: string;
   onCycleVoiceVerbosity: () => void;
   onToggleMic?: () => void;
   onTogglePause: () => void;
@@ -49,7 +49,6 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
   paused,
   safetyPaused,
   statusLabel,
-  statusDot,
   onCycleVoiceVerbosity,
   onToggleMic,
   onTogglePause,
@@ -57,13 +56,13 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
   onOpenSettings,
 }: WorkoutTopBarProps) {
   return (
-    <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2">
+    <div className="pointer-events-none absolute inset-x-3 top-[max(env(safe-area-inset-top,0px),12px)] z-20 flex flex-wrap items-center justify-between gap-2">
       {/* Left: status + optional routine breadcrumb + title + set/rep counter */}
-      <div className="stage-glass pointer-events-auto flex min-w-0 flex-wrap items-center gap-2 rounded-full px-3.5 py-2 sm:gap-2.5">
-        <span
-          aria-label={statusLabel}
-          className={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDot}`}
-        />
+      <div className="stage-glass pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-2 rounded-full px-3.5 py-2 sm:gap-2.5">
+        <span className="shrink-0 font-mono text-[10.5px] font-bold tracking-wider text-teal-200 uppercase">
+          {statusLabel === 'PACED TIMER' ? 'PACED' : statusLabel}
+        </span>
+        <span aria-hidden="true" className="h-3.5 w-px bg-white/20" />
         {routineBreadcrumb && (
           <>
             <span
@@ -77,23 +76,23 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
         )}
         <span className="truncate text-xs font-bold text-white sm:text-sm">{title}</span>
         <span aria-hidden="true" className="h-3.5 w-px bg-white/20" />
-        <span className="tabular-nums shrink-0 font-mono text-[11.5px] font-semibold text-teal-200 sm:text-xs">
-          Set {currentSet} of {totalSets} · Rep {repInSet} / {repsPerSet}
+        <span className="tabular-nums shrink-0 font-mono text-[11px] font-semibold text-teal-200 sm:text-xs">
+          S{currentSet}/{totalSets} · R{repInSet}/{repsPerSet}
         </span>
       </div>
 
-      {/* Right: Voice Coach 1-tap pill · Pause · I Feel Pain · Settings */}
+      {/* Right: Voice Coach 1-tap pill · Mic (desktop) · Pause · I Feel Pain · Settings */}
       <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           onClick={onCycleVoiceVerbosity}
           aria-label={`Voice coach mode: ${VOICE_VERBOSITY_LABELS[voiceVerbosity]}. Tap to change.`}
-          className={`btn-tactile stage-glass inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition ${
+          className={`btn-tactile stage-glass inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold transition sm:px-3.5 ${
             voiceVerbosity === 'muted' ? 'text-amber-200' : 'text-teal-200'
           }`}
         >
           <span aria-hidden="true">{voiceVerbosity === 'muted' ? '✕' : '♪'}</span>
-          <span>Voice: {VOICE_VERBOSITY_LABELS[voiceVerbosity]}</span>
+          <span className="hidden sm:inline">Voice: {VOICE_VERBOSITY_LABELS[voiceVerbosity]}</span>
         </button>
 
         {onToggleMic && (
@@ -102,20 +101,25 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
             onClick={onToggleMic}
             aria-pressed={micListening}
             aria-label="Toggle hands-free microphone listening"
-            className={`btn-tactile stage-glass inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition ${
+            className={`btn-tactile stage-glass hidden min-h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition sm:inline-flex ${
               micListening ? 'text-emerald-200' : 'text-white'
             }`}
           >
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 shrink-0 rounded-full ${
+            <svg
+              viewBox="0 0 20 20"
+              className={`h-3.5 w-3.5 shrink-0 ${
                 vadActive
-                  ? 'bg-emerald-300'
+                  ? 'text-emerald-300'
                   : micListening
-                    ? 'bg-teal-300 status-pulse'
-                    : 'bg-white/45'
+                    ? 'text-teal-300'
+                    : 'text-white/75'
               }`}
-            />
+              fill="none"
+              aria-hidden="true"
+            >
+              <rect x="7" y="2.8" width="6" height="9.2" rx="3" stroke="currentColor" strokeWidth="1.6" />
+              <path d="M4.5 9.8a5.5 5.5 0 0 0 11 0M10 15.3v2.2M7.5 17.5h5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
             <span>{micListening ? 'Mic On' : 'Mic'}</span>
           </button>
         )}
@@ -141,7 +145,7 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
           type="button"
           onClick={onOpenSettings}
           aria-label="Open session settings and clinician tools"
-          className="btn-tactile stage-glass inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-white hover:brightness-110"
+          className="btn-tactile stage-glass inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold text-white hover:brightness-110 sm:px-3.5"
         >
           <svg viewBox="0 0 20 20" className="h-4 w-4 shrink-0" fill="none" aria-hidden="true">
             <path
@@ -223,7 +227,7 @@ export const BottomPhaseGuidePill = memo(function BottomPhaseGuidePill({
         : 'border-white/25 bg-white/10 text-slate-100';
 
   return (
-    <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center">
+    <div className="pointer-events-none absolute inset-x-3 bottom-[max(env(safe-area-inset-bottom,0px),12px)] z-20 flex justify-center">
       <div
         role="status"
         className={`stage-glass pointer-events-auto flex w-full max-w-2xl flex-col gap-2 rounded-3xl border px-5 py-3.5 sm:px-6 ${toneBorder}`}

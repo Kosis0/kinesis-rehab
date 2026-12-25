@@ -348,6 +348,16 @@ html[data-text-scale='130'] { font-size: 125%; }
     opacity: 0.45;
     cursor: not-allowed;
   }
+
+  /* Post-interaction accessible form validation (Modern Web Guidance) */
+  .auth-input:user-invalid {
+    border-color: var(--rose);
+    background-color: var(--rose-soft);
+  }
+
+  .auth-input:user-valid {
+    border-color: var(--accent);
+  }
 }
 
 .visually-hidden:where(:not(:focus-within, :active)) {
@@ -572,13 +582,50 @@ dialog.kinesis-sheet {
   box-shadow: none;
 }
 
-.mobile-top-header {
-  background: var(--surface-sidebar);
-  border-bottom: 1px solid var(--border-hairline);
+/* Routine card soft surface sheen matching hero aesthetic */
+.routine-card-soft {
+  background:
+    radial-gradient(95% 90% at 96% 8%, var(--accent-soft) 0%, transparent 56%),
+    var(--surface-card);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--card-shadow);
 }
 
-[data-theme='high_contrast'] .mobile-top-header {
-  border-bottom: 2px solid var(--border-strong);
+[data-theme='high_contrast'] .routine-card-soft {
+  background: var(--surface-card);
+  border: 2px solid var(--border-strong);
+  box-shadow: none;
+}
+
+/* Smooth launch splash fade-out (compositor-only opacity) */
+.splash-overlay {
+  transition: opacity 260ms var(--ease-out-quint), visibility 260ms linear;
+}
+
+.splash-overlay[data-leaving='true'] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Progressive enhancement for native <details> smooth open/close */
+details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-calm-motion='true']) details::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 240ms;
+    transition-timing-function: var(--ease-out-quint);
+    transition-behavior: allow-discrete;
+  }
 }
 
 .no-scrollbar {
@@ -691,18 +738,6 @@ html[data-calm-motion='true'] .btn-tactile:active {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(77, 91, 102, 0.45);
-}
-
-/* Gentle breathing cue on active live dot when motion allowed */
-@media (prefers-reduced-motion: no-preference) {
-  html:not([data-calm-motion='true']) .status-pulse {
-    animation: kinesis-pulse 2.2s ease-in-out infinite;
-  }
-}
-
-@keyframes kinesis-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.46; }
 }
 
 dialog.kinesis-drawer {

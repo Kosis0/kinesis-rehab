@@ -16,13 +16,14 @@ import {
 import { getExerciseGuide } from '../demo/exerciseGuides';
 import { ALL_PROTOCOLS, findProtocol } from '../demo/protocols';
 import { WORKOUT_ROUTINES } from '../demo/workoutRoutines';
+import { useSheetSwipeDismiss } from '../hooks/useSheetSwipeDismiss';
 
 export interface TodayHomeViewProps {
   onLaunchSession: (opts: {
     protocolId: string;
     mode: StudioModeId;
     routineId?: string;
-    launch: 'camera' | 'virtual' | 'paced_timer';
+    launch: 'camera' | 'virtual' | 'paced_timer' | 'preview';
   }) => void;
   onOpenClinical: (subTab?: 'progress' | 'proms' | 'protocols' | 'reports') => void;
   onOpenOnboarding?: () => void;
@@ -186,32 +187,57 @@ function getGreeting(): string {
   return 'Good evening';
 }
 
-function rhythmAppearance(kind: RhythmDayKind): { cls: string; dot: string; label: string } {
+function rhythmAppearance(kind: RhythmDayKind): { cls: string; label: string } {
   switch (kind) {
     case 'completed':
       return {
         cls: 'bg-[var(--accent-soft)] text-[var(--accent-ink)] border-[var(--accent-border)]',
-        dot: 'bg-[var(--accent-bright)]',
         label: 'Done',
       };
     case 'deload':
       return {
         cls: 'bg-[var(--amber-soft)] text-[var(--amber-ink)] border-[var(--amber-border)]',
-        dot: 'bg-[var(--amber)]',
         label: 'Easy',
       };
     case 'rest':
       return {
         cls: 'bg-[var(--surface-sand)] text-[var(--ink-secondary)] border-[var(--border-hairline)]',
-        dot: 'bg-[var(--border-strong)]',
         label: 'Rest',
       };
     default:
       return {
         cls: 'bg-[var(--surface-card)] text-[var(--ink-primary)] border-dashed border-[var(--border-strong)]',
-        dot: 'bg-transparent ring-2 ring-[var(--accent-bright)]',
-        label: 'Now',
+        label: 'Today',
       };
+  }
+}
+
+function RhythmIcon({ kind }: { kind: RhythmDayKind }) {
+  switch (kind) {
+    case 'completed':
+      return (
+        <svg viewBox="0 0 16 16" className="my-1.5 h-4 w-4 text-[var(--accent-ink)]" fill="none" aria-hidden="true">
+          <path d="M3.2 8.4l3.1 3.1 6.5-6.8" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'deload':
+      return (
+        <svg viewBox="0 0 16 16" className="my-1.5 h-4 w-4 text-[var(--amber-ink)]" fill="none" aria-hidden="true">
+          <path d="M2.8 9c1.4-2.8 3.2-2.8 4.8 0s3.4 2.8 5.6 0" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+        </svg>
+      );
+    case 'rest':
+      return (
+        <svg viewBox="0 0 16 16" className="my-1.5 h-4 w-4 text-[var(--ink-secondary)]" fill="none" aria-hidden="true">
+          <path d="M4.2 8h7.6" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+        </svg>
+      );
+    default:
+      return (
+        <svg viewBox="0 0 16 16" className="my-1.5 h-4 w-4 text-[var(--accent-ink)]" fill="none" aria-hidden="true">
+          <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+        </svg>
+      );
   }
 }
 
@@ -279,6 +305,11 @@ export function TodayHomeView({
     () => todayCheckIn?.redFlagWarning ?? false,
   );
   const [checkInNote, setCheckInNote] = useState(() => todayCheckIn?.note ?? '');
+  const { handleProps: checkInSwipeProps } = useSheetSwipeDismiss(
+    checkInDialogRef,
+    () => setCheckInOpen(false),
+    checkInOpen,
+  );
 
   useEffect(() => {
     const dialog = checkInDialogRef.current;
@@ -384,63 +415,41 @@ export function TodayHomeView({
     }));
   };
 
-  const readiness = todayCheckIn
+  const subtitleText = todayCheckIn
     ? todayCheckIn.recommendation === 'seek_care'
-      ? {
-          icon: '■',
-          text: 'Check with clinician',
-          cls: 'border-[var(--rose-border)] bg-[var(--rose-soft)] text-[var(--rose-ink)]',
-        }
+      ? 'Check in with your clinician before exercising'
       : todayCheckIn.recommendation === 'rest_day'
-        ? {
-            icon: '●',
-            text: todayCheckIn.tookRestDay ? 'Rest day logged' : 'Rest recommended',
-            cls: 'border-[var(--amber-border)] bg-[var(--amber-soft)] text-[var(--amber-ink)]',
-          }
+        ? todayCheckIn.tookRestDay
+          ? 'Rest day logged — take it easy today'
+          : 'A gentle rest day is recommended today'
         : todayCheckIn.recommendation === 'gentle_pace'
-          ? {
-              icon: '▲',
-              text: 'Gentle pace today',
-              cls: 'border-[var(--amber-border)] bg-[var(--amber-soft)] text-[var(--amber-ink)]',
-            }
-          : {
-              icon: '●',
-              text: 'Ready to move',
-              cls: 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)]',
-            }
-    : {
-        icon: '●',
-        text: 'Ready to move',
-        cls: 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)]',
-      };
+          ? 'Taking a gentle pace today'
+          : 'Your plan is ready when you are'
+    : 'Your plan is ready when you are';
 
   const isBetweenVisits = store.careMode === 'between_visits';
 
   return (
-    <div className="space-y-4 sm:space-y-5">
-      {/* Compact Greeting + Mode Toggle (fits cleanly above the fold) */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+    <div className="space-y-5 sm:space-y-6">
+      {/* Compact Greeting + Mode Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[1.6rem] leading-tight font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-3xl">
+          <h1 className="text-[1.7rem] leading-tight font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-3xl">
             {getGreeting()}
           </h1>
-          <div className="mt-1 flex flex-wrap items-center gap-2">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${readiness.cls}`}
+          <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+            {subtitleText}
+            {isBetweenVisits ? ' · Between Visits view' : ''}
+          </p>
+          {store.usingSampleData && onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              className="mt-1 text-xs font-bold text-[var(--accent-ink)] underline underline-offset-2"
             >
-              <span aria-hidden="true" className="text-[9px]">{readiness.icon}</span>
-              {readiness.text}
-            </span>
-            {store.usingSampleData && onOpenOnboarding && (
-              <button
-                type="button"
-                onClick={onOpenOnboarding}
-                className="text-xs font-bold text-[var(--accent-ink)] underline underline-offset-2"
-              >
-                Viewing sample progress · Personalize
-              </button>
-            )}
-          </div>
+              Viewing sample progress · Personalize
+            </button>
+          )}
         </div>
 
         <div
@@ -490,17 +499,10 @@ export function TodayHomeView({
       <section className="hero-stage-card rounded-[26px] p-5 sm:p-7">
         <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-[minmax(0,1fr)_250px]">
           <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--accent-ink)]">
-                Today&apos;s Plan
-              </span>
-              <span className="tabular-nums font-mono text-xs font-semibold text-[var(--ink-secondary)]">
-                {store.currentDose.sets} × {store.currentDose.repsPerSet} · ~4 min
-              </span>
-              <span className="tabular-nums rounded-full border border-[var(--border-hairline)] bg-[var(--surface-card)] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[var(--ink-primary)] md:hidden">
-                Goal {Math.round(store.currentDose.targetRomDeg)}°
-              </span>
-            </div>
+            <p className="text-[11px] font-bold tracking-[0.08em] text-[var(--accent-ink)] uppercase">
+              Today&apos;s Plan · {store.currentDose.sets} sets × {store.currentDose.repsPerSet} reps · ~4 min
+              {isBetweenVisits ? ` · Goal ${Math.round(store.currentDose.targetRomDeg)}°` : ''}
+            </p>
 
             <h2 className="mt-2.5 text-[1.65rem] leading-[1.1] font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-[2.2rem]">
               {prescribedGuide.plainTitle}
@@ -755,7 +757,7 @@ export function TodayHomeView({
                 onLaunchSession({
                   protocolId: zone.protocolId,
                   mode: zone.mode,
-                  launch: 'virtual',
+                  launch: 'preview',
                 })
               }
               className="surface-card btn-tactile inline-flex min-h-12 shrink-0 snap-start items-center gap-2 rounded-full px-4 text-xs font-bold text-[var(--ink-primary)] hover:border-[var(--accent)]"
@@ -781,8 +783,8 @@ export function TodayHomeView({
                 ? '14-day habit milestone reached'
                 : 'First 2 weeks habit milestone'}
               {' · '}
-              <span className="tabular-nums font-mono font-bold text-[var(--accent-ink)]">
-                {Math.min(adherence.sessionsLast14, adherence.habitGoalTarget)} / {adherence.habitGoalTarget} sessions
+              <span className="tabular-nums font-semibold text-[var(--accent-ink)]">
+                {Math.min(adherence.sessionsLast14, adherence.habitGoalTarget)} of {adherence.habitGoalTarget} sessions toward your 2-week habit
               </span>
             </p>
           </div>
@@ -795,7 +797,7 @@ export function TodayHomeView({
           </button>
         </div>
 
-        <div className="mt-3.5 grid grid-cols-7 gap-1.5 sm:gap-2">
+        <div className="mt-4 grid grid-cols-7 gap-1.5 sm:gap-2.5">
           {store.rhythm.map((day) => {
             const look = rhythmAppearance(day.kind);
             return (
@@ -805,8 +807,8 @@ export function TodayHomeView({
                 className={`flex flex-col items-center justify-center rounded-2xl border px-1 py-2.5 text-center ${look.cls}`}
               >
                 <span className="text-[11px] font-bold">{day.label}</span>
-                <span aria-hidden="true" className={`my-1.5 h-2.5 w-2.5 rounded-full ${look.dot}`} />
-                <span className="text-[10px] font-bold">{look.label}</span>
+                <RhythmIcon kind={day.kind} />
+                <span className="text-[10px] font-semibold">{look.label}</span>
               </div>
             );
           })}
@@ -837,17 +839,12 @@ export function TodayHomeView({
             return (
               <article
                 key={routine.id}
-                className="surface-card flex w-[82vw] max-w-[320px] shrink-0 snap-start flex-col justify-between gap-3.5 rounded-[22px] p-4.5 md:w-auto md:max-w-none"
+                className="routine-card-soft flex w-[82vw] max-w-[320px] shrink-0 snap-start flex-col justify-between gap-4 rounded-[24px] p-5 md:w-auto md:max-w-none"
               >
                 <div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--accent-ink)]">
-                      {routine.badge}
-                    </span>
-                    <span className="font-mono text-[11px] font-semibold text-[var(--ink-secondary)]">
-                      {routine.items.length} moves · ~{routine.estimatedMinutes} min
-                    </span>
-                  </div>
+                  <p className="text-[11px] font-bold tracking-[0.06em] text-[var(--accent-ink)] uppercase">
+                    {routine.items.length} moves · ~{routine.estimatedMinutes} min
+                  </p>
                   <h3 className="mt-2 text-base font-bold tracking-[-0.02em] text-[var(--ink-primary)]">
                     {routine.title}
                   </h3>
@@ -903,11 +900,17 @@ export function TodayHomeView({
         onClick={(e) => {
           if (e.target === checkInDialogRef.current) setCheckInOpen(false);
         }}
-        onClose={() => setCheckInOpen(false)}
+        onClose={(e) => {
+          if (e.target !== checkInDialogRef.current) return;
+          setCheckInOpen(false);
+        }}
         className="kinesis-sheet studio-card w-full max-w-full rounded-t-[28px] border-x-0 border-b-0 bg-[var(--surface-card)] p-0 text-[var(--ink-primary)] sm:inset-auto sm:m-auto sm:max-w-[520px] sm:rounded-[28px] sm:border"
       >
         <div className="flex max-h-[86dvh] flex-col">
-          <div className="shrink-0 border-b border-[var(--border-hairline)] px-5 pb-3 pt-2.5 sm:pt-5">
+          <div
+            {...checkInSwipeProps}
+            className="shrink-0 border-b border-[var(--border-hairline)] px-5 pb-3 pt-2.5 sm:pt-5"
+          >
             <div aria-hidden="true" className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--border-strong)] sm:hidden" />
             <div className="flex items-center justify-between gap-3">
               <div>

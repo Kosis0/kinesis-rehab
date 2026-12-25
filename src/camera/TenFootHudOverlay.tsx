@@ -4,7 +4,7 @@ import type { VelocityPacerState } from './velocityPacer';
 export interface TenFootHudOverlayProps {
   protocolName: string;
   statusLabel: string;
-  statusDot: string;
+  statusDot?: string;
   isPoseDriven: boolean;
   primaryAngleDeg: number;
   targetRomDeg: number;
@@ -32,7 +32,6 @@ export interface TenFootHudOverlayProps {
 export function TenFootHudOverlay({
   protocolName,
   statusLabel,
-  statusDot,
   isPoseDriven,
   primaryAngleDeg,
   targetRomDeg,
@@ -65,8 +64,7 @@ export function TenFootHudOverlay({
       {/* Top Peripheral Zone */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-          <span className="stage-glass inline-flex min-h-11 items-center gap-2 rounded-full px-4 font-mono text-xs font-bold tracking-wider uppercase">
-            <span aria-hidden="true" className={`status-pulse h-2.5 w-2.5 rounded-full ${statusDot}`} />
+          <span className="stage-glass inline-flex min-h-11 items-center rounded-full px-4 font-mono text-xs font-bold tracking-wider uppercase">
             {statusLabel}
           </span>
           <span className="stage-glass hidden min-h-11 items-center rounded-full px-4 text-sm font-semibold sm:inline-flex">
