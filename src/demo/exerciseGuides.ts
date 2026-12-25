@@ -34,6 +34,8 @@ export interface ExerciseGuide {
   defaultRepsPerSet: number;
   defaultRestS: number;
   estimatedMinutes: number;
+  demoImageUrl?: string;
+  demoVideoUrl?: string;
 }
 
 export const EXERCISE_GUIDES: Readonly<Record<string, ExerciseGuide>> = {
