@@ -6,6 +6,8 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
+import { useSheetSwipeDismiss } from '../hooks/useSheetSwipeDismiss';
 
 export interface CustomSelectOption {
   value: string;
@@ -86,6 +88,7 @@ export function CustomSelect({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const { handleProps } = useSheetSwipeDismiss(dialogRef, () => setOpen(false), open && isCompact);
 
   const selectedOption = useMemo(
     () => options.find((o) => o.value === value) ?? null,
@@ -301,95 +304,114 @@ export function CustomSelect({
         </div>
       )}
 
-      {/* Mobile native <dialog> bottom sheet (zero native Android spinner) */}
-      <dialog
-        ref={dialogRef}
-        aria-labelledby={sheetTitleId}
-        onCancel={(e) => {
-          e.preventDefault();
-          setOpen(false);
-        }}
-        onClick={(e) => {
-          if (e.target === dialogRef.current) setOpen(false);
-        }}
-        onClose={() => setOpen(false)}
-        className="kinesis-sheet studio-card m-0 w-full max-w-full rounded-t-[28px] border-x-0 border-b-0 bg-[var(--surface-card)] p-0 text-[var(--ink-primary)]"
-      >
-        <div className="flex flex-col max-h-[78dvh]">
-          <div className="flex shrink-0 flex-col items-center border-b border-[var(--border-hairline)] px-5 pb-3 pt-2.5">
-            <span
-              aria-hidden="true"
-              className="mb-2.5 h-1.5 w-10 rounded-full bg-[var(--border-strong)]"
-            />
-            <div className="flex w-full items-center justify-between gap-3">
-              <h2 id={sheetTitleId} className="text-base font-bold tracking-[-0.02em]">
-                {resolvedTitle}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="btn-tactile min-h-10 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-well)] px-4 text-xs font-bold text-[var(--ink-primary)]"
-              >
-                Done
-              </button>
-            </div>
-          </div>
-
-          <div
-            role="listbox"
-            aria-label={resolvedTitle}
-            onKeyDown={handleListKeyDown}
-            className="flex-1 space-y-1 overflow-y-auto px-4 py-3 pb-[max(env(safe-area-inset-bottom,0px),16px)]"
+      {/* Mobile native <dialog> bottom sheet (portaled to body so nested close/cancel never bubbles into parent dialogs) */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <dialog
+            ref={dialogRef}
+            aria-labelledby={sheetTitleId}
+            onCancel={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (e.target === dialogRef.current) setOpen(false);
+            }}
+            onClose={(e) => {
+              e.stopPropagation();
+              if (e.target !== dialogRef.current) return;
+              setOpen(false);
+            }}
+            className="kinesis-sheet studio-card m-0 w-full max-w-full rounded-t-[28px] border-x-0 border-b-0 bg-[var(--surface-card)] p-0 text-[var(--ink-primary)]"
           >
-            {options.map((opt, idx) => {
-              const selected = opt.value === value;
-              return (
-                <button
-                  key={opt.value}
-                  ref={(el) => {
-                    optionRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  disabled={opt.disabled}
-                  onClick={() => handleSelect(opt)}
-                  className={`btn-tactile flex min-h-13 w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left disabled:opacity-45 ${
-                    selected
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-bold text-[var(--accent-ink)]'
-                      : 'border-[var(--border-hairline)] bg-[var(--surface-well)] font-semibold text-[var(--ink-primary)]'
-                  }`}
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm leading-tight">{opt.label}</span>
-                    {opt.hint && (
-                      <span className="mt-0.5 block text-xs font-normal text-[var(--ink-secondary)]">
-                        {opt.hint}
-                      </span>
-                    )}
-                  </span>
-                  {selected && (
-                    <span
-                      aria-hidden="true"
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white"
+            <div className="flex max-h-[78dvh] flex-col">
+              <div
+                {...handleProps}
+                className="flex shrink-0 flex-col items-center border-b border-[var(--border-hairline)] px-5 pb-3 pt-2.5"
+              >
+                <span
+                  aria-hidden="true"
+                  className="mb-2.5 h-1.5 w-10 rounded-full bg-[var(--border-strong)]"
+                />
+                <div className="flex w-full items-center justify-between gap-3">
+                  <h2 id={sheetTitleId} className="text-base font-bold tracking-[-0.02em]">
+                    {resolvedTitle}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpen(false);
+                    }}
+                    className="btn-tactile min-h-10 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-well)] px-4 text-xs font-bold text-[var(--ink-primary)]"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+
+              <div
+                role="listbox"
+                aria-label={resolvedTitle}
+                onKeyDown={handleListKeyDown}
+                className="flex-1 space-y-1 overflow-y-auto px-4 py-3 pb-[max(env(safe-area-inset-bottom,0px),16px)]"
+              >
+                {options.map((opt, idx) => {
+                  const selected = opt.value === value;
+                  return (
+                    <button
+                      key={opt.value}
+                      ref={(el) => {
+                        optionRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      disabled={opt.disabled}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSelect(opt);
+                      }}
+                      className={`btn-tactile flex min-h-13 w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left disabled:opacity-45 ${
+                        selected
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-bold text-[var(--accent-ink)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--surface-well)] font-semibold text-[var(--ink-primary)]'
+                      }`}
                     >
-                      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none">
-                        <path
-                          d="M3.5 8.5l3 3 6-6.5"
-                          stroke="currentColor"
-                          strokeWidth="2.1"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </dialog>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm leading-tight">{opt.label}</span>
+                        {opt.hint && (
+                          <span className="mt-0.5 block text-xs font-normal text-[var(--ink-secondary)]">
+                            {opt.hint}
+                          </span>
+                        )}
+                      </span>
+                      {selected && (
+                        <span
+                          aria-hidden="true"
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white"
+                        >
+                          <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none">
+                            <path
+                              d="M3.5 8.5l3 3 6-6.5"
+                              stroke="currentColor"
+                              strokeWidth="2.1"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </dialog>,
+          document.body,
+        )}
     </div>
   );
 }

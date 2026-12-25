@@ -35,11 +35,11 @@ const DEFAULT_CONFIG: LandmarkSmootherConfig = {
 };
 
 const HAND_CONFIG: LandmarkSmootherConfig = {
-  minCutoff: 2.2 * 1.25,
-  beta: 0.14 * 1.35,
-  dCutoff: 1.4,
-  maxLeadMs: 22,
-  leadFactor: 0.45,
+  minCutoff: 3.4,
+  beta: 0.32,
+  dCutoff: 1.6,
+  maxLeadMs: 34,
+  leadFactor: 0.62,
 };
 
 

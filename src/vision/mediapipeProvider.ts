@@ -743,9 +743,9 @@ export class MediaPipeVisionProvider implements VisionProvider {
           ...(surface ? { canvas: surface.canvas } : {}),
           runningMode: 'VIDEO',
           numHands,
-          minHandDetectionConfidence: 0.45,
-          minHandPresenceConfidence: 0.45,
-          minTrackingConfidence: 0.45,
+          minHandDetectionConfidence: 0.4,
+          minHandPresenceConfidence: 0.35,
+          minTrackingConfidence: 0.35,
         }),
       );
       if (this.disposed) {

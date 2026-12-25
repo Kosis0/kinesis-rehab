@@ -238,13 +238,15 @@ export function useOverlayCanvas(params: UseOverlayCanvasParams): void {
       const out = latestOutputRef.current;
       const emaMs = out?.metrics.thermal.emaLatencyMs ?? 0;
       const processed = out?.metrics.processedFrames ?? 0;
-      // 60 Hz only on desktop when GPU EMA latency is genuinely low & smooth; ~30 Hz on mobile.
+      // Allow smooth 60 Hz interpolated rendering on mobile (dpr=1) while landmarks are actively moving.
       const allow60Hz =
-        !isMobileCanvas && (mode === 'virtual' || (processed >= 10 && emaMs > 0 && emaMs <= 16));
+        mode === 'virtual' ||
+        (isMobileCanvas && !smootherRef.current.isSettled(nowMs)) ||
+        (!isMobileCanvas && processed >= 10 && emaMs > 0 && emaMs <= 16);
 
       if (
         allow60Hz ||
-        (overlayDirtyRef.current && nowMs - lastOverlayPaintMs >= (isMobileCanvas ? 30 : 16)) ||
+        (overlayDirtyRef.current && nowMs - lastOverlayPaintMs >= (isMobileCanvas ? 16 : 16)) ||
         nowMs - lastOverlayPaintMs >= 32
       ) {
         paintOnce(nowMs);

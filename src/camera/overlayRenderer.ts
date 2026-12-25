@@ -656,24 +656,45 @@ export function renderCameraOverlay(params: RenderOverlayParams): void {
       for (let i = 0; i < handsOverlay.length; i += 1) {
         const hand = handsOverlay[i];
         if (!hand) continue;
-        drawPrecisionHandOverlay({
-          ctx,
-          width,
-          height,
-          vp,
-          mirrored,
-          hand,
-          handX,
-          handY,
-          overlayStyle,
-          prominent: prominentHands,
-          showOppositionGuide: isFineMotor && isOpposition && i === 0,
-          expectedSeqIdx,
-          tapPulseAlpha: i === 0 ? tapPulseAlpha : 0,
-          tapPulseTipIdx: state.tapPulseTipIdx,
-          isVirtual,
-          theme,
-        });
+        if (overlayStyle === 'guided') {
+          drawGuidedHandOverlay({
+            ctx,
+            width,
+            height,
+            vp,
+            mirrored,
+            hand,
+            handX,
+            handY,
+            prominent: prominentHands,
+            showOppositionGuide: isFineMotor && isOpposition && i === 0,
+            isGripExtension: isFineMotor && protocol.id === 'hand_grip_extension' && i === 0,
+            expectedSeqIdx,
+            tapPulseAlpha: i === 0 ? tapPulseAlpha : 0,
+            tapPulseTipIdx: state.tapPulseTipIdx,
+            isVirtual,
+            theme,
+          });
+        } else {
+          drawPrecisionHandOverlay({
+            ctx,
+            width,
+            height,
+            vp,
+            mirrored,
+            hand,
+            handX,
+            handY,
+            overlayStyle,
+            prominent: prominentHands,
+            showOppositionGuide: isFineMotor && isOpposition && i === 0,
+            expectedSeqIdx,
+            tapPulseAlpha: i === 0 ? tapPulseAlpha : 0,
+            tapPulseTipIdx: state.tapPulseTipIdx,
+            isVirtual,
+            theme,
+          });
+        }
       }
     }
 
@@ -2646,6 +2667,172 @@ function drawProtractorGoniometer(params: {
 /* -------------------------------------------------------------------------- */
 /* Precision 21-Point Hand Overlay (Zero-Blur Batched Paths)                  */
 /* -------------------------------------------------------------------------- */
+
+function drawGuidedHandOverlay(params: {
+  ctx: CanvasRenderingContext2D;
+  width: number;
+  height: number;
+  vp: StageViewport;
+  mirrored: boolean;
+  hand: OverlayHand;
+  handX: Float32Array;
+  handY: Float32Array;
+  prominent: boolean;
+  showOppositionGuide: boolean;
+  isGripExtension: boolean;
+  expectedSeqIdx: number;
+  tapPulseAlpha: number;
+  tapPulseTipIdx: number;
+  isVirtual: boolean;
+  theme: StudioTheme;
+}): void {
+  const {
+    ctx,
+    width,
+    height,
+    vp,
+    mirrored,
+    hand,
+    handX,
+    handY,
+    prominent,
+    showOppositionGuide,
+    isGripExtension,
+    expectedSeqIdx,
+    tapPulseAlpha,
+    tapPulseTipIdx,
+    isVirtual,
+    theme,
+  } = params;
+
+  const pts = hand.imageLandmarks;
+  if (pts.length < 21) return;
+
+  const isLightVirtual = isVirtual && theme === 'light';
+  const pal = getGuidedPalette(theme, isLightVirtual);
+
+  for (let i = 0; i < 21; i += 1) {
+    const p = pts[i]!;
+    handX[i] = projectX(p.x, vp, mirrored);
+    handY[i] = projectY(p.y, vp);
+  }
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.globalAlpha = prominent ? 0.96 : 0.65;
+
+  // Batched luminous finger ribbons (zero-blur layered round strokes matching drawGuidedBodyRig)
+  ctx.beginPath();
+  for (let i = 0; i < HAND_CONNECTIONS.length; i += 1) {
+    const pair = HAND_CONNECTIONS[i]!;
+    ctx.moveTo(handX[pair[0]]!, handY[pair[0]]!);
+    ctx.lineTo(handX[pair[1]]!, handY[pair[1]]!);
+  }
+  ctx.strokeStyle = `rgba(${pal.glowRgb}, 0.22)`;
+  ctx.lineWidth = prominent ? 12 : 7;
+  ctx.stroke();
+
+  if (!isLightVirtual) {
+    ctx.strokeStyle = pal.casing;
+    ctx.lineWidth = prominent ? 5.8 : 3.6;
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = pal.core;
+  ctx.lineWidth = prominent ? 3.8 : 2.2;
+  ctx.stroke();
+
+  // Optional calm palm halo expanding/contracting smoothly with finger spread during grip drills
+  if (isGripExtension) {
+    const cx = (handX[0]! + handX[5]! + handX[9]! + handX[13]! + handX[17]!) * 0.2;
+    const cy = (handY[0]! + handY[5]! + handY[9]! + handY[13]! + handY[17]!) * 0.2;
+    let avgDist = 0;
+    for (let tip = 4; tip <= 20; tip += 4) {
+      avgDist += Math.hypot(handX[tip]! - cx, handY[tip]! - cy);
+    }
+    avgDist *= 0.2;
+    ctx.strokeStyle = `rgba(${pal.targetRgb}, 0.45)`;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(14, avgDist * 0.85), 0, TWO_PI);
+    ctx.stroke();
+  }
+
+  // Smooth curved magnetic guide + glowing target fingertip orb for thumb-to-finger taps
+  if (showOppositionGuide) {
+    const targetDef = OPPOSITION_TARGETS[expectedSeqIdx] ?? OPPOSITION_TARGETS[0];
+    const tx = handX[4]!;
+    const ty = handY[4]!;
+    const gx = handX[targetDef.tipIdx]!;
+    const gy = handY[targetDef.tipIdx]!;
+    const mx = (tx + gx) * 0.5;
+    const my = (ty + gy) * 0.5 - Math.min(28, Math.hypot(gx - tx, gy - ty) * 0.22);
+
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.quadraticCurveTo(mx, my, gx, gy);
+    ctx.strokeStyle = `rgba(${pal.targetRgb}, 0.28)`;
+    ctx.lineWidth = 8;
+    ctx.stroke();
+
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = PURE_WHITE;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Target fingertip glowing orb
+    ctx.fillStyle = `rgba(${pal.targetRgb}, 0.25)`;
+    fillCircle(ctx, gx, gy, 18);
+    ctx.fillStyle = pal.target;
+    fillCircle(ctx, gx, gy, 10);
+    ctx.strokeStyle = PURE_WHITE;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(gx, gy, 10, 0, TWO_PI);
+    ctx.stroke();
+
+    drawFloatingTag(
+      ctx,
+      clamp(gx, 40, width - 40),
+      clamp(gy - 28, 26, height - 26),
+      `Tap ${targetDef.label}`,
+      pal.target,
+      true,
+    );
+
+    if (tapPulseAlpha > 0.02 && tapPulseTipIdx >= 0 && tapPulseTipIdx < 21) {
+      ctx.strokeStyle = `rgba(${pal.targetRgb}, ${(tapPulseAlpha * 0.85).toFixed(3)})`;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.arc(
+        handX[tapPulseTipIdx]!,
+        handY[tapPulseTipIdx]!,
+        12 + (1 - tapPulseAlpha) * 30,
+        0,
+        TWO_PI,
+      );
+      ctx.stroke();
+    }
+  }
+
+  // Clean minimal fingertip rings ONLY (zero intermediate knuckle dot clutter)
+  for (let tip = 4; tip <= 20; tip += 4) {
+    const r = tip === 4 ? 7.2 : 5.8;
+    ctx.fillStyle = pal.casing;
+    fillCircle(ctx, handX[tip]!, handY[tip]!, r + 1.4);
+    ctx.strokeStyle = PURE_WHITE;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(handX[tip]!, handY[tip]!, r, 0, TWO_PI);
+    ctx.stroke();
+    ctx.fillStyle = tip === 4 ? pal.target : pal.core;
+    fillCircle(ctx, handX[tip]!, handY[tip]!, tip === 4 ? 3.2 : 2.4);
+  }
+
+  ctx.restore();
+}
 
 function drawPrecisionHandOverlay(params: {
   ctx: CanvasRenderingContext2D;
