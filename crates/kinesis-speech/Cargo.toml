@@ -1,0 +1,33 @@
+[package]
+name = "kinesis-speech"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["native-audio", "native-tts"]
+# Real-time local microphone capture via WASAPI (Windows) / CoreAudio (macOS) / ALSA (Linux).
+native-audio = ["dep:cpal"]
+# Local OS text-to-speech via WinRT (Windows) / AVFoundation (macOS) without mandatory
+# Linux speech-dispatcher dev headers (`default-features = false`).
+native-tts = ["dep:tts"]
+# Note: `sherpa-rs` 0.6.8 (`sherpa-rs-sys` 0.6.8) is intentionally omitted for now rather
+# than exposing an unverified/broken feature: its build script invokes `bindgen` 0.69.5
+# (requiring `libclang` / `LIBCLANG_PATH`, not present on this build host) and its published
+# crates.io tarball omits pregenerated `src/bindings.rs` (so `SHERPA_SKIP_GENERATE_BINDINGS`
+# also fails). Once LLVM/libclang is provisioned in the build environment, add optional
+# `sherpa-rs = { version = "0.6.8", default-features = false, features = ["download-binaries", "sys"], optional = true }`
+# and wire `SherpaKwsSpotter` against `KeywordSpotter` using `keywords_buf` + `SherpaOnnxResetKeywordStream`.
+
+[dependencies]
+cpal = { version = "0.18", optional = true }
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tts = { version = "0.26", default-features = false, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

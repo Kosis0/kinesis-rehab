@@ -1,0 +1,106 @@
+{
+  "manifestVersion": 1,
+  "note": "Local bundled AI models for zero-network Phase 3 execution. Run `node scripts/fetch-models.mjs --phase 3 --download --pin` in Phase 3 to lock exact SHA-256 checksums before bundling.",
+  "models": [
+    {
+      "id": "mediapipe-wasm-simd",
+      "phase": 3,
+      "filename": "vision_wasm_internal.wasm",
+      "url": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm/vision_wasm_internal.wasm",
+      "approxSizeMb": 9,
+      "optional": false,
+      "license": "Apache-2.0",
+      "sha256": "f00ec4731faa23b3e714d00e88d4d10e2df5c0a427d3a2b4ae6e3526fdd14ef7"
+    },
+    {
+      "id": "mediapipe-wasm-simd-loader",
+      "phase": 3,
+      "filename": "vision_wasm_internal.js",
+      "url": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm/vision_wasm_internal.js",
+      "approxSizeMb": 0.2,
+      "optional": false,
+      "license": "Apache-2.0",
+      "sha256": "4a97e2520ba506c680ecd6ba6acfb146888afa0e2746d57f205352bc6ebb82eb"
+    },
+    {
+      "id": "mediapipe-wasm-nosimd",
+      "phase": 3,
+      "filename": "vision_wasm_nosimd_internal.wasm",
+      "url": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm/vision_wasm_nosimd_internal.wasm",
+      "approxSizeMb": 9,
+      "optional": true,
+      "license": "Apache-2.0",
+      "sha256": "3821ea9b1f7fb8c549ef2a064ef5c85750bf375c545a49fd6eea0df44a95f1f4"
+    },
+    {
+      "id": "mediapipe-wasm-nosimd-loader",
+      "phase": 3,
+      "filename": "vision_wasm_nosimd_internal.js",
+      "url": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm/vision_wasm_nosimd_internal.js",
+      "approxSizeMb": 0.2,
+      "optional": true,
+      "license": "Apache-2.0",
+      "sha256": "927def7b465c51b86e4b3060f93646aca4e27121f4b8fc0483786e407ea9cf1f"
+    },
+    {
+      "id": "pose-landmarker-lite",
+      "phase": 3,
+      "filename": "pose_landmarker_lite.task",
+      "url": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+      "approxSizeMb": 5.5,
+      "optional": false,
+      "license": "Apache-2.0",
+      "sha256": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+    },
+    {
+      "id": "pose-landmarker-full",
+      "phase": 3,
+      "filename": "pose_landmarker_full.task",
+      "url": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
+      "approxSizeMb": 9,
+      "optional": true,
+      "license": "Apache-2.0",
+      "sha256": "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1"
+    },
+    {
+      "id": "hand-landmarker",
+      "phase": 3,
+      "filename": "hand_landmarker.task",
+      "url": "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      "approxSizeMb": 7.5,
+      "optional": false,
+      "license": "Apache-2.0",
+      "sha256": "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+    },
+    {
+      "id": "silero-vad",
+      "phase": 3,
+      "filename": "silero_vad.onnx",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+      "approxSizeMb": 1.8,
+      "optional": false,
+      "license": "MIT",
+      "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+    },
+    {
+      "id": "sherpa-onnx-kws-zipformer-en",
+      "phase": 3,
+      "filename": "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+      "approxSizeMb": 12,
+      "optional": false,
+      "license": "Apache-2.0",
+      "sha256": "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
+    },
+    {
+      "id": "moonshine-tiny-streaming",
+      "phase": 3,
+      "filename": "sherpa-onnx-moonshine-tiny-en-int8.tar.bz2",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-int8.tar.bz2",
+      "approxSizeMb": 30,
+      "optional": true,
+      "license": "MIT",
+      "sha256": "PENDING_PIN_ON_PHASE_3_FETCH"
+    }
+  ]
+}
