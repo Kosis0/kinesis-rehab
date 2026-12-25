@@ -17,7 +17,7 @@ test('Virtual Preview live canvas soak stays leak-free with zero runtime errors'
     await exploreBtn.click();
   }
 
-  await page.getByRole('button', { name: 'Try Virtual Guide' }).click();
+  await page.getByRole('button', { name: 'Practice Guide' }).click();
   const canvas = page.locator('canvas');
   await expect(canvas).toBeVisible();
 

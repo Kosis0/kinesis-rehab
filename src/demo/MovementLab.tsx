@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { CustomSelect } from '../components/CustomSelect';
 import {
   BONE_CONNECTIONS,
   buildPoseFrame,
@@ -692,21 +693,16 @@ export function MovementLab({
               >
                 Clinical Protocol
               </label>
-              <select
+              <CustomSelect
                 id="demo-protocol-select"
+                sheetTitle="Clinical Protocol"
                 value={protocol.id}
-                onChange={(e) => onSelectProtocolId(e.target.value)}
-                className="w-full rounded-xl border border-[#2a383c] bg-[#0b0f10] px-3 py-2 text-sm text-stone-100 outline-none focus:border-teal-400"
-              >
-                {LAB_PROTOCOL_IDS.map((id) => {
-                  const p = findProtocol(id);
-                  return (
-                    <option key={id} value={id}>
-                      {p.meta.name}
-                    </option>
-                  );
-                })}
-              </select>
+                options={LAB_PROTOCOL_IDS.map((id) => ({
+                  value: id,
+                  label: findProtocol(id).meta.name,
+                }))}
+                onChange={onSelectProtocolId}
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-3">

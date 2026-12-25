@@ -38,10 +38,11 @@ interface LaunchIntent {
   nonce: number;
 }
 
-const PRIMARY_NAV: ReadonlyArray<{ id: WorkspaceId; label: string; hint: string }> = [
-  { id: 'today', label: 'Today', hint: 'Daily plan' },
-  { id: 'live', label: 'Exercise', hint: 'Live camera' },
-  { id: 'clinical', label: 'Progress', hint: 'Trends & check-ins' },
+const ALL_NAV: ReadonlyArray<{ id: WorkspaceId; label: string; shortLabel: string; hint: string }> = [
+  { id: 'today', label: 'Today', shortLabel: 'Today', hint: 'Daily plan' },
+  { id: 'live', label: 'Exercise', shortLabel: 'Exercise', hint: 'Live camera' },
+  { id: 'clinical', label: 'Progress', shortLabel: 'Progress', hint: 'Trends & Rx' },
+  { id: 'virtual', label: 'Practice Lab', shortLabel: 'Lab', hint: 'Virtual guide' },
 ];
 
 function NavIcon({ id }: { id: WorkspaceId }) {
@@ -112,13 +113,26 @@ function ThemeDot({ theme }: { theme: string }) {
         ? '#d9933b'
         : theme === 'high_contrast'
           ? '#ffe600'
-          : '#0a6c63';
+          : '#065a52';
   return (
     <span
       aria-hidden="true"
       className="h-2.5 w-2.5 shrink-0 rounded-full ring-2 ring-[var(--border-hairline)]"
       style={{ backgroundColor: color }}
     />
+  );
+}
+
+function BrandMark() {
+  return (
+    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-[var(--accent)] text-white shadow-sm">
+      <svg viewBox="0 0 24 24" className="h-[19px] w-[19px]" fill="none" aria-hidden="true">
+        <path d="M6.5 18.5V5.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+        <path d="M6.5 12.2L16.2 6.2" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+        <path d="M6.5 12.2L17.4 17.6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+        <circle cx="6.5" cy="12.2" r="2.3" fill="#ffffff" />
+      </svg>
+    </div>
   );
 }
 
@@ -249,51 +263,85 @@ function KinesisShell() {
         }}
       />
 
-      {/* Native Studio Sidebar (Left Rail on desktop, calm top bar on mobile) */}
-      <aside className="studio-shell-sidebar flex w-full shrink-0 flex-col justify-between px-4 py-3 lg:sticky lg:top-0 lg:h-screen lg:w-[236px] lg:px-4 lg:py-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 lg:flex-col lg:items-stretch lg:justify-start lg:gap-7">
-          {/* Brand Identity */}
+      {/* Mobile Compact Sticky Top Header (Logo unmistakably clear + Comfort pill) */}
+      <header className="mobile-top-header sticky top-0 z-30 flex items-center justify-between gap-3 px-4 pb-2.5 pt-[max(env(safe-area-inset-top,0px),10px)] lg:hidden">
+        <button
+          type="button"
+          onClick={() => setWorkspace('today')}
+          className="btn-tactile flex min-h-11 items-center gap-2.5 rounded-xl px-1 text-left"
+        >
+          <BrandMark />
+          <div>
+            <div className="text-[16px] leading-none font-extrabold tracking-[-0.03em] text-[var(--ink-primary)]">
+              KINESIS
+            </div>
+            <div className="mt-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+              Movement Studio
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          aria-label="Open display and comfort settings"
+          className="btn-tactile inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-3.5 text-xs font-bold text-[var(--ink-primary)]"
+        >
+          <ThemeDot theme={settings.theme} />
+          <span>Display</span>
+        </button>
+      </header>
+
+      {/* Single Responsive Navigation Shell:
+          - Mobile (<1024px): Fixed native Bottom Tab Bar with 4 big thumb-friendly tabs
+          - Desktop (>=1024px): Calm, airy Left Sidebar Rail */}
+      <aside className="mobile-tab-bar fixed inset-x-0 bottom-0 z-40 px-2 pb-[max(env(safe-area-inset-bottom,0px),8px)] pt-1.5 lg:sticky lg:inset-auto lg:top-0 lg:flex lg:h-screen lg:w-[232px] lg:shrink-0 lg:flex-col lg:justify-between lg:border-r lg:border-t-0 lg:border-[var(--border-hairline)] lg:px-4 lg:py-6 lg:shadow-none">
+        <div className="lg:flex lg:flex-col lg:gap-7">
+          {/* Desktop Brand Identity */}
           <button
             type="button"
             onClick={() => setWorkspace('today')}
-            className="flex items-center gap-3 rounded-xl px-1.5 py-1 text-left transition hover:opacity-90"
+            className="hidden items-center gap-3 rounded-xl px-1.5 py-1 text-left transition hover:opacity-90 lg:flex"
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] bg-[var(--accent)] text-white shadow-sm">
-              <svg viewBox="0 0 24 24" className="h-[19px] w-[19px]" fill="none" aria-hidden="true">
-                <path d="M6.5 18.5V5.5" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
-                <path d="M6.5 12.2L16.2 6.2" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
-                <path d="M6.5 12.2L17.4 17.6" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" opacity="0.78" />
-                <circle cx="6.5" cy="12.2" r="2.2" fill="#ffffff" />
-              </svg>
-            </div>
+            <BrandMark />
             <div>
-              <div className="text-[15px] leading-none font-bold tracking-[-0.03em] text-[var(--ink-primary)]">
+              <div className="text-[16px] leading-none font-extrabold tracking-[-0.03em] text-[var(--ink-primary)]">
                 KINESIS
               </div>
-              <div className="mt-1 text-[11px] font-medium text-[var(--ink-muted)]">
+              <div className="mt-1 text-[11px] font-medium text-[var(--ink-secondary)]">
                 Movement Studio
               </div>
             </div>
           </button>
 
-          {/* Primary Navigation (3 calm destinations) */}
-          <nav aria-label="Main navigation" className="order-3 flex w-full gap-1 overflow-x-auto lg:order-2 lg:flex-col lg:gap-1.5">
-            {PRIMARY_NAV.map((item) => {
+          {/* Single semantic navigation landmark across mobile & desktop */}
+          <nav
+            aria-label="Main navigation"
+            className="grid grid-cols-4 gap-1 lg:flex lg:flex-col lg:gap-1.5"
+          >
+            {ALL_NAV.map((item) => {
               const active = workspace === item.id;
+              const isLab = item.id === 'virtual';
               return (
                 <button
                   key={item.id}
                   type="button"
                   aria-current={active ? 'page' : undefined}
+                  aria-label={item.label}
                   onClick={() => setWorkspace(item.id)}
-                  className={`btn-tactile flex min-h-11 shrink-0 items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-semibold lg:w-full ${
+                  className={`btn-tactile flex min-h-14 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-1.5 text-center transition lg:min-h-11 lg:w-full lg:flex-row lg:justify-start lg:gap-3 lg:rounded-xl lg:px-3 lg:py-2 lg:text-left ${
+                    isLab
+                      ? 'lg:mt-4 lg:border-t lg:border-[var(--border-hairline)] lg:pt-4 lg:rounded-t-none'
+                      : ''
+                  } ${
                     active
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)]'
-                      : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-well)] hover:text-[var(--ink-primary)]'
+                      ? 'bg-[var(--accent-soft)] font-bold text-[var(--accent-ink)] lg:rounded-xl lg:border-t-transparent lg:pt-2'
+                      : 'font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-well)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
                   <NavIcon id={item.id} />
-                  <span className="truncate">{item.label}</span>
+                  <span className="text-[11px] leading-none lg:hidden">{item.shortLabel}</span>
+                  <span className="hidden truncate text-[13.5px] lg:inline">{item.label}</span>
                   {active && (
                     <span
                       aria-hidden="true"
@@ -303,33 +351,7 @@ function KinesisShell() {
                 </button>
               );
             })}
-
-            {/* Secondary Practice Lab link grouped cleanly on mobile */}
-            <button
-              type="button"
-              aria-current={workspace === 'virtual' ? 'page' : undefined}
-              onClick={() => setWorkspace('virtual')}
-              className={`btn-tactile flex min-h-11 shrink-0 items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-semibold lg:mt-4 lg:w-full lg:border-t lg:border-[var(--border-hairline)] lg:pt-4 lg:rounded-t-none ${
-                workspace === 'virtual'
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)] lg:rounded-xl lg:border-t-transparent lg:pt-2'
-                  : 'text-[var(--ink-muted)] hover:bg-[var(--surface-well)] hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              <NavIcon id="virtual" />
-              <span className="truncate">Practice Lab</span>
-            </button>
           </nav>
-
-          {/* Display shortcut on mobile */}
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            aria-label="Open display and comfort settings"
-            className="btn-tactile order-2 inline-flex min-h-9 items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 text-xs font-semibold text-[var(--ink-primary)] lg:hidden"
-          >
-            <ThemeDot theme={settings.theme} />
-            <span>Comfort</span>
-          </button>
         </div>
 
         {/* Quiet Utility Footer (Desktop) */}
@@ -337,7 +359,7 @@ function KinesisShell() {
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className="btn-tactile flex min-h-10 w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 text-xs font-semibold text-[var(--ink-primary)] hover:border-[var(--border-strong)]"
+            className="btn-tactile flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 text-xs font-semibold text-[var(--ink-primary)] hover:border-[var(--border-strong)]"
           >
             <span className="flex items-center gap-2 truncate">
               <ThemeDot theme={settings.theme} />
@@ -376,8 +398,9 @@ function KinesisShell() {
       <div className="flex min-w-0 flex-1 flex-col">
         <main
           id="main-content"
-          className={`mx-auto w-full flex-1 px-4 py-5 sm:px-7 sm:py-6 ${
-            workspace === 'live' ? 'max-w-[1440px]' : 'max-w-[1160px]'
+          key={workspace}
+          className={`view-enter mx-auto w-full flex-1 px-4 pb-24 pt-4 sm:px-7 sm:py-6 lg:pb-6 ${
+            workspace === 'live' ? 'max-w-[1440px]' : 'max-w-[1120px]'
           }`}
         >
           {workspace === 'today' ? (
@@ -428,7 +451,7 @@ function KinesisShell() {
           )}
         </main>
 
-        <footer className="px-6 pb-5 pt-2 text-center text-[11px] text-[var(--ink-muted)]">
+        <footer className="hidden px-6 pb-5 pt-2 text-center text-[11px] text-[var(--ink-muted)] lg:block">
           Non-diagnostic home movement companion. Everything stays privately on your device.
         </footer>
       </div>

@@ -179,10 +179,22 @@ function buildPrewarmPhrases(currentGuide: ExerciseGuide): string[] {
  * Downscale inference input to match Pose tensor size (256x256) while keeping
  * the visible `<video>` element crisp HD.
  */
+function isMobileRuntime(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return (
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints > 0 && window.innerWidth < 1024)
+  );
+}
+
 function getPreferredCaptureWidth(mode: StudioModeId, thermalStep = 0): number {
   const step = Math.max(0, Math.min(2, thermalStep));
+  if (isMobileRuntime()) {
+    // Mobile tensor-matched resolution: cuts pixel transfer & GPU work ~2.6× vs 416px
+    return ([256, 224, 192] as const)[step]!;
+  }
   if (mode === 'fine_motor' || mode === 'complete') {
-    return ([416, 320, 256] as const)[step]!;
+    return ([320, 256, 224] as const)[step]!;
   }
   return ([320, 256, 192] as const)[step]!;
 }
@@ -1340,10 +1352,11 @@ export function LiveCameraStudio({
       voiceCoachRef.current?.speakSetup(guideRef.current.phaseCues.setup, Date.now());
 
       try {
+        const mobile = isMobileRuntime();
         const stream = await startCameraStream({
           deviceId: deviceIdOverride ?? (selectedDeviceId || undefined),
-          width: 1280,
-          height: 720,
+          width: mobile ? 640 : 1280,
+          height: mobile ? 480 : 720,
           frameRate: 30,
         });
         if (camGen !== cameraGenRef.current) {
@@ -1372,6 +1385,8 @@ export function LiveCameraStudio({
             if (!client || !visionReadyRef.current || stageModeRef.current !== 'camera') return;
             if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return;
             if (pausedRef.current) return;
+            // Pace neural-net submissions to <= ~24 Hz on mobile to keep UI & video silky-smooth
+            if (mobile && tsMs - lastVideoTsMsRef.current < 42) return;
             const safeTs = tsMs > lastVideoTsMsRef.current ? tsMs : lastVideoTsMsRef.current + 1;
             const accepted = client.submitVideoFrame(video, safeTs);
             if (accepted) {

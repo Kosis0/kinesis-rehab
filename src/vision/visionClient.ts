@@ -80,8 +80,14 @@ class FastFrameDownscaler {
           try {
             if (!this.canvas) {
               this.canvas = new OffscreenCanvas(targetW, targetH);
-              this.ctx = this.canvas.getContext('2d', { alpha: false });
-              if (!this.ctx) {
+              this.ctx = this.canvas.getContext('2d', {
+                alpha: false,
+                desynchronized: true,
+              });
+              if (this.ctx) {
+                this.ctx.imageSmoothingEnabled = true;
+                this.ctx.imageSmoothingQuality = 'low';
+              } else {
                 this.unavailable = true;
               }
             }

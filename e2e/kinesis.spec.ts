@@ -113,6 +113,53 @@ test.describe('KINESIS Phase 5 E2E, Zero-Network & WCAG 2.2 AAA Audit', () => {
     expect(externalRequests).toEqual([]);
   });
 
+  test('mobile 390x844 layout keeps logo + Start Session above fold, uses bottom tabs & custom pickers, and passes AAA', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await dismissOnboardingWithSampleData(page);
+
+    // Logo header visible and not clipped
+    const brandHeader = page.locator('header.mobile-top-header');
+    await expect(brandHeader).toBeVisible();
+    const headerBox = await brandHeader.boundingBox();
+    expect(headerBox).not.toBeNull();
+    expect(headerBox!.y).toBeGreaterThanOrEqual(0);
+    expect(headerBox!.height).toBeLessThan(88);
+
+    // Primary Start Session button visible above the fold on mobile
+    const startBtn = page.getByRole('button', { name: 'Start Session' });
+    await expect(startBtn).toBeVisible();
+    const startBox = await startBtn.boundingBox();
+    expect(startBox).not.toBeNull();
+    expect(startBox!.y + startBox!.height).toBeLessThan(760);
+
+    // Open Display & Comfort bottom sheet — verify 2 tabs & AAA contrast
+    await page.getByRole('button', { name: /Open display and comfort settings/i }).click();
+    await expect(page.getByRole('tab', { name: 'Theme & Text' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Motion & Aids' })).toBeVisible();
+    await page.getByRole('button', { name: 'Done' }).click();
+
+    // Open Daily Check-In bottom sheet
+    await page.getByRole('button', { name: /How does your body feel today/i }).click();
+    await expect(page.getByRole('button', { name: /Comfortable/i })).toBeVisible();
+    await page.getByRole('button', { name: 'Close' }).click();
+
+    await assertNoAxeViolations(page, 'Mobile Today (light)');
+
+    // Bottom navigation tab switches cleanly to Exercise & custom pickers (zero native <select>)
+    const nav = page.getByRole('navigation');
+    await nav.getByRole('button', { name: 'Exercise', exact: true }).click();
+    await page.getByRole('button', { name: 'No-Camera Paced Timer' }).click();
+    await page.getByRole('button', { name: /Open session settings/i }).click();
+    await expect(page.getByRole('tab', { name: 'Exercise' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Coach & View' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Camera & Lab' })).toBeVisible();
+    await expect(page.locator('select')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Done' }).click();
+  });
+
   test('passes WCAG 2.2 AAA axe-core audit across all 4 themes and Hemineglect anchor', async ({
     page,
   }) => {

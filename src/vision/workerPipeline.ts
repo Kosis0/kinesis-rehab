@@ -576,7 +576,7 @@ export class VisionWorkerPipeline {
       if (req.meanLuma !== undefined && Number.isFinite(req.meanLuma)) {
         meanLuma = clamp(req.meanLuma, 0, 255);
         this.lastLumaTsMs = tsMs;
-      } else if (this.sampleLuma) {
+      } else if (this.sampleLuma && this.modality !== 'fine_motor') {
         const lightingOk = this.lastReadiness?.lighting_ok === true;
         const fsmState = this.lastPoseResult?.telemetry.fsm_state;
         const midRep =

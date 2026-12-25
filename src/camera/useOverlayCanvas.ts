@@ -102,8 +102,12 @@ export function useOverlayCanvas(params: UseOverlayCanvasParams): void {
     const stage = stageRef.current;
     const canvas = canvasRef.current;
     if (!stage || !canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
     if (!ctx) return;
+
+    const isMobileCanvas =
+      typeof window !== 'undefined' &&
+      (window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 1024);
 
     let rafId = 0;
     let pausedPainted = false;
@@ -234,12 +238,13 @@ export function useOverlayCanvas(params: UseOverlayCanvasParams): void {
       const out = latestOutputRef.current;
       const emaMs = out?.metrics.thermal.emaLatencyMs ?? 0;
       const processed = out?.metrics.processedFrames ?? 0;
-      // 60 Hz only when GPU EMA latency is genuinely low & smooth; ~30 Hz otherwise to avoid WebGL2 contention.
-      const allow60Hz = mode === 'virtual' || (processed >= 10 && emaMs > 0 && emaMs <= 16);
+      // 60 Hz only on desktop when GPU EMA latency is genuinely low & smooth; ~30 Hz on mobile.
+      const allow60Hz =
+        !isMobileCanvas && (mode === 'virtual' || (processed >= 10 && emaMs > 0 && emaMs <= 16));
 
       if (
         allow60Hz ||
-        (overlayDirtyRef.current && nowMs - lastOverlayPaintMs >= 16) ||
+        (overlayDirtyRef.current && nowMs - lastOverlayPaintMs >= (isMobileCanvas ? 30 : 16)) ||
         nowMs - lastOverlayPaintMs >= 32
       ) {
         paintOnce(nowMs);
@@ -269,7 +274,8 @@ export function useOverlayCanvas(params: UseOverlayCanvasParams): void {
 
     const syncSize = () => {
       const rect = stage.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      // Cap DPR to 1.0 on high-density mobile screens (saves 2.25×-9× Canvas2D fill rate)
+      const dpr = isMobileCanvas ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       const w = Math.max(1, Math.round(rect.width));
       const h = Math.max(1, Math.round(rect.height));
       stageSizeRef.current = { width: w, height: h, dpr };

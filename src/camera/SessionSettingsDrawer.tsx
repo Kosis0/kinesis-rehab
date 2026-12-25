@@ -1,4 +1,5 @@
-import { memo, useEffect, useId, useRef } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
+import { CustomSelect } from '../components/CustomSelect';
 import {
   NEURAL_VOICE_PRESETS,
   type CloudTtsSettings,
@@ -291,6 +292,7 @@ export function SessionSettingsDrawer(props: SessionSettingsDrawerProps) {
   const gesturesId = useId();
   const autoSideId = useId();
   const reactivePacerId = useId();
+  const [settingsTab, setSettingsTab] = useState<'exercise' | 'coach' | 'camera'>('exercise');
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -339,28 +341,63 @@ export function SessionSettingsDrawer(props: SessionSettingsDrawerProps) {
       className="kinesis-drawer studio-card text-[var(--ink-primary)]"
     >
       <div className="flex h-full flex-col">
-        {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-4">
-          <div>
-            <h2 id={titleId} className="text-base font-bold tracking-[-0.02em]">
-              Settings &amp; Clinician Tools
-            </h2>
-            <p className="text-xs text-[var(--ink-muted)]">
-              {modeDef.label} · On-device only
-            </p>
+        {/* Header + 3 crisp segmented tabs (zero endless scrolling!) */}
+        <div className="shrink-0 border-b border-[var(--border-hairline)] px-5 pb-3 pt-2.5 sm:pt-4">
+          <div aria-hidden="true" className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--border-strong)] sm:hidden" />
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 id={titleId} className="text-base font-bold tracking-[-0.02em]">
+                Settings &amp; Clinician Tools
+              </h2>
+              <p className="text-xs text-[var(--ink-secondary)]">
+                {modeDef.label} · On-device only
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              autoFocus
+              className="btn-tactile min-h-10 rounded-full bg-[var(--accent)] px-4 text-xs font-bold text-white hover:bg-[var(--accent-hover)]"
+            >
+              Done
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            autoFocus
-            className="btn-tactile min-h-11 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-well)] px-4 text-xs font-semibold hover:border-[var(--border-strong)]"
+
+          <div
+            role="tablist"
+            aria-label="Session settings sections"
+            className="mt-3 grid grid-cols-3 gap-1 rounded-2xl bg-[var(--surface-well)] p-1"
           >
-            Done
-          </button>
+            {([
+              { id: 'exercise', label: 'Exercise' },
+              { id: 'coach', label: 'Coach & View' },
+              { id: 'camera', label: 'Camera & Lab' },
+            ] as const).map((t) => {
+              const active = settingsTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSettingsTab(t.id)}
+                  className={`btn-tactile min-h-10 rounded-xl px-2 text-xs font-bold transition ${
+                    active
+                      ? 'bg-[var(--surface-card)] text-[var(--accent-ink)] shadow-xs'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Scrollable Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+        {/* Tabbed Scrollable Body (each tab fits cleanly) */}
+        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4 pb-[max(env(safe-area-inset-bottom,0px),16px)]">
+          {settingsTab === 'exercise' && (
+          <>
           {/* 1. Mode & Exercise Switcher */}
           <section className="space-y-3">
             <h3 className="text-[11px] font-bold tracking-wider text-[var(--ink-muted)] uppercase">
@@ -407,18 +444,13 @@ export function SessionSettingsDrawer(props: SessionSettingsDrawerProps) {
               <label htmlFor={allProtoId} className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
                 All 10 bundled protocols
               </label>
-              <select
+              <CustomSelect
                 id={allProtoId}
+                sheetTitle="All 10 exercises"
                 value={protocol.id}
-                onChange={(e) => onSelectProtocol(e.target.value)}
-                className="min-h-11 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-well)] px-3 text-xs text-[var(--ink-primary)]"
-              >
-                {allProtocols.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.meta.name}
-                  </option>
-                ))}
-              </select>
+                options={allProtocols.map((p) => ({ value: p.id, label: p.meta.name }))}
+                onChange={onSelectProtocol}
+              />
             </div>
 
             {routines.length > 0 && (
@@ -621,7 +653,11 @@ export function SessionSettingsDrawer(props: SessionSettingsDrawerProps) {
               </div>
             </section>
           )}
+          </>
+          )}
 
+          {settingsTab === 'coach' && (
+          <>
           {/* 3. Overlay Style & View Toggles */}
           <section className="space-y-3 border-t border-[var(--border-hairline)] pt-4">
             <h3 className="text-[11px] font-bold tracking-wider text-[var(--ink-muted)] uppercase">
@@ -918,7 +954,11 @@ export function SessionSettingsDrawer(props: SessionSettingsDrawerProps) {
               ))}
             </div>
           </section>
+          </>
+          )}
 
+          {settingsTab === 'camera' && (
+          <>
           {/* 5. Live ROM Sparkline & Recent Reps (only rendered when drawer is open!) */}
           <section className="space-y-2.5 border-t border-[var(--border-hairline)] pt-4">
             <div className="flex items-center justify-between">
@@ -998,18 +1038,13 @@ export function SessionSettingsDrawer(props: SessionSettingsDrawerProps) {
                 <label htmlFor={camSelectId} className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
                   Camera device
                 </label>
-                <select
+                <CustomSelect
                   id={camSelectId}
+                  sheetTitle="Select camera"
                   value={selectedDeviceId}
-                  onChange={(e) => onSelectDevice(e.target.value)}
-                  className="min-h-11 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-well)] px-3 text-xs text-[var(--ink-primary)]"
-                >
-                  {devices.map((d) => (
-                    <option key={d.deviceId} value={d.deviceId}>
-                      {d.label}
-                    </option>
-                  ))}
-                </select>
+                  options={devices.map((d) => ({ value: d.deviceId, label: d.label }))}
+                  onChange={onSelectDevice}
+                />
               </div>
             )}
 
@@ -1107,6 +1142,8 @@ export function SessionSettingsDrawer(props: SessionSettingsDrawerProps) {
               </div>
             </div>
           </section>
+          </>
+          )}
         </div>
 
         {/* Footer */}

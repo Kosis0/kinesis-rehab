@@ -9,6 +9,7 @@ import type { DemoPersona } from '../demo/poseSynth';
 import type { LoadedProtocol } from '../demo/protocols';
 import type { RepSummary } from '../demo/types';
 import type { CameraDeviceInfo } from '../vision/camera';
+import { CustomSelect } from '../components/CustomSelect';
 import type {
   ActiveSide,
   VisionDelegate,
@@ -560,18 +561,13 @@ const AudioSettingsCard = memo(function AudioSettingsCard({
                   >
                     Camera device
                   </label>
-                  <select
+                  <CustomSelect
                     id={camSelectId}
+                    sheetTitle="Select camera"
                     value={selectedDeviceId}
-                    onChange={(e) => onSelectDevice(e.target.value)}
-                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-well)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)]"
-                  >
-                    {devices.map((d) => (
-                      <option key={d.deviceId} value={d.deviceId}>
-                        {d.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={devices.map((d) => ({ value: d.deviceId, label: d.label }))}
+                    onChange={onSelectDevice}
+                  />
                 </div>
               )}
 
@@ -581,20 +577,15 @@ const AudioSettingsCard = memo(function AudioSettingsCard({
                   htmlFor={allProtoSelectId}
                   className="mb-1 block font-medium text-[var(--ink-secondary)]"
                 >
-                  All 13 clinical protocols
+                  All {allProtocols.length} clinical protocols
                 </label>
-                <select
+                <CustomSelect
                   id={allProtoSelectId}
+                  sheetTitle="Choose exercise"
                   value={protocolId}
-                  onChange={(e) => onSelectProtocol(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-well)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)]"
-                >
-                  {allProtocols.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.meta.name}
-                    </option>
-                  ))}
-                </select>
+                  options={allProtocols.map((p) => ({ value: p.id, label: p.meta.name }))}
+                  onChange={onSelectProtocol}
+                />
               </div>
 
               {/* Safety check */}

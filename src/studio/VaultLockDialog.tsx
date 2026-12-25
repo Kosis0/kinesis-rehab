@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { ProfileDto } from '../bindings';
 import { unlockVaultProfile } from '../clinical/vaultBridge';
+import { CustomSelect } from '../components/CustomSelect';
 
 export interface VaultLockDialogProps {
   open: boolean;
@@ -90,21 +91,19 @@ export function VaultLockDialog({ open, profiles, onUnlocked }: VaultLockDialogP
             >
               Profile
             </label>
-            <select
+            <CustomSelect
               id={profileSelectId}
+              sheetTitle="Select profile"
               value={selectedId}
-              onChange={(e) => {
-                setSelectedId(e.target.value);
+              options={profiles.map((p) => ({
+                value: p.id,
+                label: p.display_name,
+              }))}
+              onChange={(next) => {
+                setSelectedId(next);
                 setError(null);
               }}
-              className="min-h-11 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-well)] px-3 text-sm text-[var(--ink-primary)]"
-            >
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.display_name}
-                </option>
-              ))}
-            </select>
+            />
           </div>
         )}
 
