@@ -1,0 +1,47 @@
+{
+  "id": "hand_thumb_opposition",
+  "version": "1.0.0",
+  "pack": "hand_fine_motor",
+  "name": "Thumb-to-Finger Opposition Drill",
+  "description": "Sequential thumb-to-fingertip tapping (index, middle, ring, pinky) tracking Inter-Tap Interval (ITI/CV) and 30s fatigue slope.",
+  "modality": "fine_motor",
+  "required_plane": "tabletop_hand",
+  "coding": {
+    "loinc": "LA28044-0",
+    "snomed_body_site": "85562004",
+    "ucum_unit": "ms"
+  },
+  "mdc95": 35,
+  "recommended_proms": [
+    "QuickDASH",
+    "PSFS"
+  ],
+  "primary_joint": null,
+  "bilateral": true,
+  "fsm": {
+    "rest_max_deg": 0,
+    "entry_deg": 0,
+    "target_deg": 0,
+    "hold_ms": 0,
+    "exit_deg": 0,
+    "min_rep_ms": 250,
+    "target_concentric_s": 0.4,
+    "target_eccentric_s": 0.4
+  },
+  "compensations": [],
+  "reference_trajectory": [],
+  "safety": {
+    "max_session_min": 10,
+    "red_flags": [
+      "acute_hand_fracture",
+      "severe_swelling"
+    ]
+  },
+  "cues": {
+    "setup": "Rest your forearm on the table with your palm facing the camera.",
+    "ascent": "Tap thumb lightly to index, middle, ring, and pinky in order.",
+    "hold": "Keep each tap crisp and unhurried.",
+    "descent": "Open fingers gently between taps.",
+    "complete": "Opposition cycle complete."
+  }
+}

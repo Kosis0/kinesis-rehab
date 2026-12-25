@@ -1,0 +1,131 @@
+{
+  "id": "neuro_reaching_smoothness",
+  "version": "1.0.0",
+  "pack": "neuro_stroke",
+  "name": "Guided Forward Reach (Smoothness / LDLJ)",
+  "description": "Purposeful forward reaching drill focused on fluid motor control (LDLJ smoothness) and minimizing trunk compensation.",
+  "modality": "full_body",
+  "required_plane": "sagittal",
+  "coding": {
+    "loinc": "41355-9",
+    "snomed_body_site": "16982005",
+    "ucum_unit": "deg"
+  },
+  "mdc95": 6,
+  "recommended_proms": [
+    "QuickDASH",
+    "PSFS"
+  ],
+  "primary_joint": {
+    "proximal": "left_hip",
+    "vertex": "left_shoulder",
+    "distal": "left_elbow",
+    "projection": "sagittal_zy"
+  },
+  "bilateral": true,
+  "fsm": {
+    "rest_max_deg": 25,
+    "entry_deg": 38,
+    "target_deg": 95,
+    "hold_ms": 1000,
+    "exit_deg": 32,
+    "min_rep_ms": 1600,
+    "target_concentric_s": 2.2,
+    "target_eccentric_s": 2.4
+  },
+  "compensations": [
+    {
+      "type": "torso_forward_lean",
+      "max_value": 10,
+      "debounce_ms": 350,
+      "cue": "Reach with your arm while keeping your back resting tall."
+    },
+    {
+      "type": "shoulder_hike",
+      "max_value": 0.13,
+      "debounce_ms": 400,
+      "cue": "Keep your shoulder relaxed as you glide forward."
+    }
+  ],
+  "reference_trajectory": [
+    0,
+    0.0005,
+    0.0037,
+    0.0118,
+    0.0263,
+    0.0482,
+    0.0781,
+    0.1159,
+    0.1615,
+    0.214,
+    0.2727,
+    0.3363,
+    0.4035,
+    0.4729,
+    0.5428,
+    0.6118,
+    0.6784,
+    0.741,
+    0.7984,
+    0.8494,
+    0.8933,
+    0.9293,
+    0.9574,
+    0.9776,
+    0.9905,
+    0.9974,
+    0.9998,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0.9998,
+    0.9974,
+    0.9905,
+    0.9776,
+    0.9574,
+    0.9293,
+    0.8933,
+    0.8494,
+    0.7984,
+    0.741,
+    0.6784,
+    0.6118,
+    0.5428,
+    0.4729,
+    0.4035,
+    0.3363,
+    0.2727,
+    0.214,
+    0.1615,
+    0.1159,
+    0.0781,
+    0.0482,
+    0.0263,
+    0.0118,
+    0.0037,
+    0.0005,
+    0
+  ],
+  "safety": {
+    "max_session_min": 15,
+    "red_flags": [
+      "sudden_weakness",
+      "new_numbness",
+      "severe_spasticity_pain"
+    ]
+  },
+  "cues": {
+    "setup": "Sit comfortably side-on to the camera with your back tall.",
+    "ascent": "Glide your hand smoothly forward following the pacer.",
+    "hold": "Rest lightly at your target distance.",
+    "descent": "Draw your arm smoothly back home.",
+    "complete": "Smooth repetition logged."
+  }
+}

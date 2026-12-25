@@ -1,0 +1,130 @@
+{
+  "id": "balance_sit_to_stand",
+  "version": "1.0.0",
+  "pack": "balance_gait",
+  "name": "Sit-to-Stand Transfer (5x STS)",
+  "description": "Functional lower-extremity strength and balance transfer tracking ascent/descent velocity, trunk control, and knee alignment.",
+  "modality": "balance",
+  "required_plane": "sagittal",
+  "coding": {
+    "loinc": "89389-1",
+    "snomed_body_site": "36701003",
+    "ucum_unit": "deg"
+  },
+  "mdc95": 5,
+  "recommended_proms": [
+    "KOOS_JR",
+    "PSFS"
+  ],
+  "primary_joint": {
+    "proximal": "left_hip",
+    "vertex": "left_knee",
+    "distal": "left_ankle",
+    "projection": "sagittal_zy"
+  },
+  "bilateral": false,
+  "fsm": {
+    "rest_max_deg": 100,
+    "entry_deg": 112,
+    "target_deg": 165,
+    "hold_ms": 800,
+    "exit_deg": 108,
+    "min_rep_ms": 1400,
+    "target_concentric_s": 1.5,
+    "target_eccentric_s": 2
+  },
+  "compensations": [
+    {
+      "type": "torso_forward_lean",
+      "max_value": 38,
+      "debounce_ms": 400,
+      "cue": "Drive gently through your heels as your chest lifts."
+    },
+    {
+      "type": "knee_valgus",
+      "max_value": 10,
+      "debounce_ms": 350,
+      "cue": "Keep both knees tracking smoothly over your toes."
+    }
+  ],
+  "reference_trajectory": [
+    0,
+    0.0007,
+    0.0053,
+    0.0168,
+    0.037,
+    0.0673,
+    0.1077,
+    0.1582,
+    0.2178,
+    0.2851,
+    0.3584,
+    0.4357,
+    0.5149,
+    0.5936,
+    0.6697,
+    0.741,
+    0.8055,
+    0.8618,
+    0.9086,
+    0.9453,
+    0.9717,
+    0.9885,
+    0.9971,
+    0.9998,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0.9998,
+    0.9971,
+    0.9885,
+    0.9717,
+    0.9453,
+    0.9086,
+    0.8618,
+    0.8055,
+    0.741,
+    0.6697,
+    0.5936,
+    0.5149,
+    0.4357,
+    0.3584,
+    0.2851,
+    0.2178,
+    0.1582,
+    0.1077,
+    0.0673,
+    0.037,
+    0.0168,
+    0.0053,
+    0.0007,
+    0
+  ],
+  "safety": {
+    "max_session_min": 10,
+    "red_flags": [
+      "orthostatic_dizziness",
+      "unsupported_fall_risk"
+    ]
+  },
+  "cues": {
+    "setup": "Place a sturdy chair side-on to the camera with clear floor space.",
+    "ascent": "Lean slightly forward and stand smoothly up.",
+    "hold": "Stand tall and balanced for a moment.",
+    "descent": "Reach hips back and sit down with soft control.",
+    "complete": "Sit-to-stand repetition logged."
+  }
+}

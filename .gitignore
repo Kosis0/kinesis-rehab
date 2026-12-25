@@ -5,8 +5,24 @@ dist-ssr/
 *.local
 .vite/
 coverage/
+src/wasm/
+playwright-report/
+test-results/
+
+# Local bundled AI models (verified via models/manifest.json)
+models/*.task
+models/*.wasm
+models/*.js
+models/*.mjs
+models/*.onnx
+models/*.tar
+models/*.tar.*
+models/*.bz2
+models/*.gz
+models/sherpa-onnx-*/
 
 # Rust / Tauri v2
+target/
 src-tauri/target/
 src-tauri/gen/android/
 src-tauri/gen/apple/

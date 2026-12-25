@@ -1,0 +1,130 @@
+{
+  "id": "ortho_shoulder_abduction",
+  "version": "1.0.0",
+  "pack": "ortho_msk",
+  "name": "Shoulder Abduction (Coronal Raise)",
+  "description": "Active coronal-plane arm elevation away from the midline with scapular relaxation and upright trunk control.",
+  "modality": "full_body",
+  "required_plane": "coronal",
+  "coding": {
+    "loinc": "41357-5",
+    "snomed_body_site": "16982005",
+    "ucum_unit": "deg"
+  },
+  "mdc95": 5,
+  "recommended_proms": [
+    "QuickDASH",
+    "PSFS"
+  ],
+  "primary_joint": {
+    "proximal": "left_hip",
+    "vertex": "left_shoulder",
+    "distal": "left_elbow",
+    "projection": "coronal_xy"
+  },
+  "bilateral": true,
+  "fsm": {
+    "rest_max_deg": 25,
+    "entry_deg": 40,
+    "target_deg": 120,
+    "hold_ms": 1500,
+    "exit_deg": 35,
+    "min_rep_ms": 1500,
+    "target_concentric_s": 2,
+    "target_eccentric_s": 2.5
+  },
+  "compensations": [
+    {
+      "type": "torso_lateral_lean",
+      "max_value": 12,
+      "debounce_ms": 400,
+      "cue": "Keep your chest tall; avoid leaning to the side."
+    },
+    {
+      "type": "shoulder_hike",
+      "max_value": 0.14,
+      "debounce_ms": 400,
+      "cue": "Relax your shoulder blade gently down away from your ear."
+    }
+  ],
+  "reference_trajectory": [
+    0,
+    0.0006,
+    0.0044,
+    0.014,
+    0.0311,
+    0.0567,
+    0.0914,
+    0.135,
+    0.1869,
+    0.2464,
+    0.312,
+    0.3822,
+    0.4554,
+    0.5297,
+    0.6033,
+    0.6743,
+    0.741,
+    0.8017,
+    0.8553,
+    0.9006,
+    0.9371,
+    0.9645,
+    0.9832,
+    0.9942,
+    0.999,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0.999,
+    0.9942,
+    0.9832,
+    0.9645,
+    0.9371,
+    0.9006,
+    0.8553,
+    0.8017,
+    0.741,
+    0.6743,
+    0.6033,
+    0.5297,
+    0.4554,
+    0.3822,
+    0.312,
+    0.2464,
+    0.1869,
+    0.135,
+    0.0914,
+    0.0567,
+    0.0311,
+    0.014,
+    0.0044,
+    0.0006,
+    0
+  ],
+  "safety": {
+    "max_session_min": 15,
+    "red_flags": [
+      "acute_dislocation",
+      "sharp_radiating_arm_pain"
+    ]
+  },
+  "cues": {
+    "setup": "Face the camera squarely with both arms relaxed at your sides.",
+    "ascent": "Slowly raise your arm out to the side with your elbow straight.",
+    "hold": "Hold gently without shrugging your shoulder.",
+    "descent": "Lower smoothly with full control.",
+    "complete": "Good rep. Pause and breathe before the next lift."
+  }
+}

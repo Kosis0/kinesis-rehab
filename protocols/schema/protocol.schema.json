@@ -1,0 +1,159 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://kinesis.local/schemas/protocol.schema.json",
+  "title": "KINESIS Exercise Protocol",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "version",
+    "pack",
+    "name",
+    "description",
+    "modality",
+    "required_plane",
+    "coding",
+    "mdc95",
+    "recommended_proms",
+    "bilateral",
+    "fsm",
+    "compensations",
+    "reference_trajectory",
+    "safety",
+    "cues"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "pack": {
+      "type": "string",
+      "enum": [
+        "ortho_msk",
+        "neuro_stroke",
+        "hand_fine_motor",
+        "balance_gait",
+        "ergonomics_posture"
+      ]
+    },
+    "name": { "type": "string", "minLength": 3 },
+    "description": { "type": "string", "minLength": 10 },
+    "modality": {
+      "type": "string",
+      "enum": ["full_body", "fine_motor", "balance"]
+    },
+    "required_plane": {
+      "type": "string",
+      "enum": ["coronal", "sagittal", "tabletop_hand", "any_3d"]
+    },
+    "coding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["loinc", "snomed_body_site", "ucum_unit"],
+      "properties": {
+        "loinc": { "type": "string", "minLength": 1 },
+        "snomed_body_site": { "type": "string", "minLength": 1 },
+        "ucum_unit": { "type": "string", "minLength": 1 }
+      }
+    },
+    "mdc95": { "type": "number", "exclusiveMinimum": 0 },
+    "recommended_proms": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": ["PSFS", "QuickDASH", "KOOS_JR", "NDI"]
+      }
+    },
+    "primary_joint": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["proximal", "vertex", "distal", "projection"],
+      "properties": {
+        "proximal": { "type": "string", "minLength": 1 },
+        "vertex": { "type": "string", "minLength": 1 },
+        "distal": { "type": "string", "minLength": 1 },
+        "projection": {
+          "type": "string",
+          "enum": ["coronal_xy", "sagittal_zy", "transverse_xz", "full_3d"]
+        }
+      }
+    },
+    "bilateral": { "type": "boolean" },
+    "fsm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rest_max_deg",
+        "entry_deg",
+        "target_deg",
+        "hold_ms",
+        "exit_deg",
+        "min_rep_ms",
+        "target_concentric_s",
+        "target_eccentric_s"
+      ],
+      "properties": {
+        "rest_max_deg": { "type": "number", "minimum": 0 },
+        "entry_deg": { "type": "number", "minimum": 0 },
+        "target_deg": { "type": "number", "minimum": 0 },
+        "hold_ms": { "type": "number", "minimum": 0 },
+        "exit_deg": { "type": "number", "minimum": 0 },
+        "min_rep_ms": { "type": "number", "minimum": 200 },
+        "target_concentric_s": { "type": "number", "minimum": 0 },
+        "target_eccentric_s": { "type": "number", "minimum": 0 }
+      }
+    },
+    "compensations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "max_value", "debounce_ms", "cue"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "torso_lateral_lean",
+              "torso_forward_lean",
+              "shoulder_hike",
+              "knee_valgus",
+              "cervical_protraction"
+            ]
+          },
+          "max_value": { "type": "number", "exclusiveMinimum": 0 },
+          "debounce_ms": { "type": "number", "minimum": 100 },
+          "cue": { "type": "string", "minLength": 5 }
+        }
+      }
+    },
+    "reference_trajectory": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0, "maximum": 1 },
+      "anyOf": [{ "minItems": 0, "maxItems": 0 }, { "minItems": 64, "maxItems": 64 }]
+    },
+    "safety": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_session_min", "red_flags"],
+      "properties": {
+        "max_session_min": { "type": "number", "exclusiveMinimum": 0 },
+        "red_flags": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 2 }
+        }
+      }
+    },
+    "cues": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["setup", "ascent", "hold", "descent", "complete"],
+      "properties": {
+        "setup": { "type": "string", "minLength": 3 },
+        "ascent": { "type": "string", "minLength": 3 },
+        "hold": { "type": "string", "minLength": 3 },
+        "descent": { "type": "string", "minLength": 3 },
+        "complete": { "type": "string", "minLength": 3 }
+      }
+    }
+  }
+}
