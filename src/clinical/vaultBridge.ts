@@ -4,7 +4,14 @@
  * and falls back cleanly to exact-parity browser helpers when running in standalone web preview.
  */
 
-import { commands, type ProfileDto, type VaultStatusDto } from '../bindings';
+import {
+  commands,
+  type PrescriptionDto_Serialize,
+  type ProfileDto,
+  type TrustedClinicianDto_Serialize,
+  type VaultStatusDto,
+} from '../bindings';
+import { findProtocol } from '../demo/protocols';
 import type { RepSummary } from '../demo/types';
 import {
   adaptSilbernagelDose,
@@ -18,6 +25,7 @@ import {
   type StoredPromRecord,
   type StoredSession,
 } from './clinicalLogic';
+import { parsePrescriptionPayload, verifyPrescription } from './prescriptionCrypto';
 
 export interface VaultBootstrapState {
   runtime: 'tauri' | 'browser';
@@ -293,5 +301,239 @@ export async function verifyVaultAuditChain(): Promise<number | null> {
     return await commands.verifyAuditChain();
   } catch {
     return null;
+  }
+}
+
+export async function hydrateStoreFromVault(
+  profileId: string,
+  baseStore: ClinicalStoreState,
+): Promise<ClinicalStoreState> {
+  if (!isTauriRuntime() || !profileId) return baseStore;
+  try {
+    const [sessions, prescriptions] = await Promise.all([
+      commands.listSessions(profileId, null),
+      commands.listPrescriptions(profileId),
+    ]);
+
+    let nextStore: ClinicalStoreState = {
+      ...baseStore,
+      activeProfileId: profileId,
+    };
+
+    if (sessions.length > 0) {
+      const mapped: StoredSession[] = sessions.map((s) => {
+        const pain = s.post_nprs ?? 2;
+        const zone: SilbernagelZone = pain >= 6 ? 'red' : pain >= 3 ? 'amber' : 'green';
+        return {
+          id: s.id,
+          dateIso: s.started_at.slice(0, 10),
+          protocolId: s.protocol_id,
+          protocolName: findProtocol(s.protocol_id).meta.name,
+          meanRomDeg: s.mean_rom_deg ?? 0,
+          peakRomDeg: s.peak_rom_deg ?? 0,
+          repCount: s.rep_count,
+          meanLdlj: s.mean_ldlj,
+          meanLsiPct: s.mean_lsi_pct,
+          postPain010: pain,
+          postRpe110: s.post_rpe ?? 4,
+          zone,
+          nextDayFlare: false,
+          restingPainTrendRising: false,
+          meanConfidence: s.mean_confidence ?? undefined,
+        };
+      });
+      nextStore = {
+        ...nextStore,
+        sessions: mapped,
+        usingSampleData: false,
+      };
+    }
+
+    const activeRx = [...prescriptions]
+      .filter((p) => !p.revoked_at)
+      .sort((a, b) => b.imported_at.localeCompare(a.imported_at))[0];
+    if (activeRx) {
+      const parsed = parsePrescriptionPayload(activeRx.payload_json);
+      const item = parsed?.items[0];
+      if (item) {
+        nextStore = {
+          ...nextStore,
+          usingSampleData: false,
+          currentDose: {
+            ...nextStore.currentDose,
+            protocolId: item.protocol_id,
+            targetRomDeg: item.target_rom_deg,
+            sets: item.sets,
+            repsPerSet: item.reps_per_set,
+            holdMs: item.hold_ms,
+          },
+        };
+      }
+    }
+
+    return nextStore;
+  } catch {
+    return baseStore;
+  }
+}
+
+export async function exportEncryptedVaultBackup(
+  passphrase: string,
+): Promise<{ ok: boolean; b64?: string; error?: string }> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: false,
+      error: 'Encrypted vault backups are available in the Tauri desktop/mobile app.',
+    };
+  }
+  if (!passphrase || passphrase.length < 8) {
+    return { ok: false, error: 'Use a passphrase of at least 8 characters.' };
+  }
+  try {
+    const b64 = await commands.exportEncryptedBackupB64(passphrase);
+    return { ok: true, b64 };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function changeVaultPin(
+  profileId: string,
+  currentPin: string | null,
+  newPin: string | null,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: false,
+      error: 'PIN management is available in the Tauri desktop/mobile app.',
+    };
+  }
+  try {
+    await commands.changePin({
+      profile_id: profileId,
+      current_pin: currentPin && currentPin.trim() ? currentPin.trim() : null,
+      new_pin: newPin && newPin.trim() ? newPin.trim() : null,
+      now_iso: new Date().toISOString(),
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function rotateVaultEncryptionKey(): Promise<{ ok: boolean; error?: string }> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: false,
+      error: 'DEK key rotation is available in the Tauri desktop/mobile app.',
+    };
+  }
+  try {
+    await commands.rotateVaultDek(new Date().toISOString());
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function trustVaultClinicianKey(
+  label: string,
+  publicKeyB64: string,
+): Promise<{ ok: boolean; fingerprint?: string; error?: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: true };
+  }
+  try {
+    const fingerprint = await commands.trustClinicianKey(
+      label.trim() || 'Trusted Clinician',
+      publicKeyB64.trim(),
+      new Date().toISOString(),
+    );
+    return { ok: true, fingerprint };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function listVaultTrustedClinicians(): Promise<TrustedClinicianDto_Serialize[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await commands.listTrustedClinicians();
+  } catch {
+    return [];
+  }
+}
+
+export async function importSignedPrescription(
+  profileId: string | null,
+  prescriptionJson: string,
+  strictTrust: boolean = false,
+): Promise<{
+  ok: boolean;
+  id?: string;
+  clinicianTrusted?: boolean;
+  fingerprint?: string;
+  error?: string;
+}> {
+  if (isTauriRuntime() && profileId) {
+    try {
+      const res = await commands.importPrescription(
+        profileId,
+        prescriptionJson,
+        new Date().toISOString(),
+        strictTrust,
+      );
+      return {
+        ok: true,
+        id: res.id,
+        clinicianTrusted: res.clinician_trusted,
+        fingerprint: res.key_fingerprint,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  const parsed = parsePrescriptionPayload(prescriptionJson);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid prescription JSON format.' };
+  }
+  const verified = await verifyPrescription(parsed);
+  if (!verified.valid) {
+    return {
+      ok: false,
+      fingerprint: verified.fingerprint,
+      error: verified.reason ?? 'Signature verification failed.',
+    };
+  }
+  return {
+    ok: true,
+    id: `local-rx-${Date.now()}`,
+    clinicianTrusted: true,
+    fingerprint: verified.fingerprint,
+  };
+}
+
+export async function listVaultPrescriptions(
+  profileId: string | null,
+): Promise<PrescriptionDto_Serialize[]> {
+  if (!isTauriRuntime() || !profileId) return [];
+  try {
+    return await commands.listPrescriptions(profileId);
+  } catch {
+    return [];
+  }
+}
+
+export async function revokeVaultPrescription(
+  profileId: string | null,
+  prescriptionId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isTauriRuntime() || !profileId) return { ok: true };
+  try {
+    await commands.revokePrescription(profileId, prescriptionId, new Date().toISOString());
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

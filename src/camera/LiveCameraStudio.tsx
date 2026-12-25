@@ -1877,36 +1877,58 @@ export function LiveCameraStudio({
     setCheckInOpen(true);
   }, []);
 
+  const handleToggleMic = useCallback(() => {
+    const bridge = speechBridgeRef.current;
+    if (!bridge) return;
+    if (bridge.getStatus().listening) {
+      void bridge.stopListening();
+      showTempFeedbackBadge('Hands-free mic off', 'neutral', 2400);
+    } else {
+      void bridge.startListening();
+      showTempFeedbackBadge('Hands-free mic listening', 'teal', 2800);
+    }
+  }, [showTempFeedbackBadge]);
+
   const handleVoiceCommandRef = useRef<(event: VoiceCommandEvent) => void>(() => {});
   handleVoiceCommandRef.current = (event: VoiceCommandEvent) => {
     const cmd = event.command;
     if (cmd === 'pain') {
+      showTempFeedbackBadge('Voice: Safety Pause', 'amber', 3200);
       enterSafetyPause('Pain check-in triggered — tracking paused.');
       return;
     }
     if (cmd === 'stop') {
+      showTempFeedbackBadge('Voice: Stopped', 'neutral', 2600);
       stopSession();
       return;
     }
     if (cmd === 'pause') {
       if (workoutRef.current.stage === 'preview') return;
+      showTempFeedbackBadge('Voice: Paused', 'neutral', 2600);
       handleTogglePause();
       return;
     }
     if (cmd === 'resume' || cmd === 'start') {
+      showTempFeedbackBadge('Voice: Resumed', 'teal', 2600);
       if (workoutRef.current.stage === 'preview') startPacedTimer();
       else resumeFromPause();
       return;
     }
     if (cmd === 'calibrate') {
-      if (studioModeRef.current !== 'fine_motor') handleCalibrateIk();
+      if (studioModeRef.current !== 'fine_motor') {
+        showTempFeedbackBadge('Voice: Calibrated', 'teal', 2600);
+        handleCalibrateIk();
+      }
       return;
     }
     if (cmd === 'next') {
       const list = getProtocolsForMode(studioModeRef.current, ALL_PROTOCOLS);
       const idx = list.findIndex((p) => p.id === protocolRef.current.id);
       const next = list[(idx + 1) % list.length];
-      if (next) handleSelectProtocol(next.id);
+      if (next) {
+        showTempFeedbackBadge(`Voice: Next exercise`, 'teal', 2800);
+        handleSelectProtocol(next.id);
+      }
     }
   };
 
@@ -2536,11 +2558,14 @@ export function LiveCameraStudio({
               repInSet={workout.repInSet}
               repsPerSet={workout.repsPerSet}
               voiceVerbosity={voiceVerbosity}
+              micListening={speechStatus.listening}
+              vadActive={speechStatus.vadActive}
               paused={paused}
               safetyPaused={safetyPaused}
               statusLabel={statusPill.label}
               statusDot={statusPill.dot}
               onCycleVoiceVerbosity={handleCycleVoiceVerbosity}
+              onToggleMic={handleToggleMic}
               onTogglePause={handleTogglePause}
               onPainPause={() =>
                 enterSafetyPause('Session paused — take your time and only continue if comfortable.')

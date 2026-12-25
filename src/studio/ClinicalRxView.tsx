@@ -19,10 +19,28 @@ import {
   type StoredPromRecord,
 } from '../clinical/clinicalLogic';
 import {
+  changeVaultPin,
+  exportEncryptedVaultBackup,
   generateClinicalFhirBundle,
   generateClinicalSoapHtml,
+  importSignedPrescription,
+  listVaultPrescriptions,
+  revokeVaultPrescription,
+  rotateVaultEncryptionKey,
   syncPromToVault,
+  trustVaultClinicianKey,
+  verifyVaultAuditChain,
 } from '../clinical/vaultBridge';
+import {
+  generateClinicianKeypair,
+  computeKeyFingerprint,
+  parsePrescriptionPayload,
+  signPrescription,
+  verifyPrescription,
+  type PrescriptionVerifyResult,
+  type SignedPrescription,
+} from '../clinical/prescriptionCrypto';
+import type { PrescriptionDto_Serialize } from '../bindings';
 import {
   formatPackName,
   KOOS_JR_OPTIONS,
@@ -80,6 +98,12 @@ export function ClinicalRxView({
 
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const notesId = useId();
+  const rxImportId = useId();
+  const rxFileId = useId();
+  const rxClinicianId = useId();
+  const backupPassId = useId();
+  const curPinId = useId();
+  const newPinId = useId();
   const [soapNotes, setSoapNotes] = useState('Comfortable steady progression with smooth lowering control.');
   const [soapPreviewOpen, setSoapPreviewOpen] = useState(false);
 
@@ -89,6 +113,28 @@ export function ClinicalRxView({
   const [rxSets, setRxSets] = useState(store.currentDose.sets);
   const [rxReps, setRxReps] = useState(store.currentDose.repsPerSet);
   const [rxHoldMs, setRxHoldMs] = useState(store.currentDose.holdMs);
+  const [clinicianLabel, setClinicianLabel] = useState('Dr. Example, PT');
+  const [signedFingerprint, setSignedFingerprint] = useState<string | null>(null);
+  const [rxImportText, setRxImportText] = useState('');
+  const [rxImportPreview, setRxImportPreview] = useState<{
+    rx: SignedPrescription;
+    check: PrescriptionVerifyResult;
+  } | null>(null);
+  const [rxImportError, setRxImportError] = useState<string | null>(null);
+  const [rxBusy, setRxBusy] = useState(false);
+  const [vaultPrescriptions, setVaultPrescriptions] = useState<PrescriptionDto_Serialize[]>([]);
+  const [qrScanSupported] = useState(
+    () => typeof window !== 'undefined' && 'BarcodeDetector' in window,
+  );
+  const [qrScanning, setQrScanning] = useState(false);
+
+  // Vault Security controls state
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [currentPin, setCurrentPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [securityMsg, setSecurityMsg] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
+  const [securityBusy, setSecurityBusy] = useState(false);
+
   const rxProtocol = useMemo(() => findProtocol(rxProtocolId), [rxProtocolId]);
 
   // PROM interactive form states
@@ -108,6 +154,243 @@ export function ClinicalRxView({
   useEffect(() => {
     void getVaultSummary().then(setVaultInfo);
   }, []);
+
+  useEffect(() => {
+    if (section !== 'clinician' || !store.activeProfileId) return;
+    void listVaultPrescriptions(store.activeProfileId).then(setVaultPrescriptions);
+  }, [section, store.activeProfileId]);
+
+  useEffect(() => {
+    const trimmed = rxImportText.trim();
+    if (!trimmed) {
+      setRxImportPreview(null);
+      setRxImportError(null);
+      return;
+    }
+    const parsed = parsePrescriptionPayload(trimmed);
+    if (!parsed) {
+      setRxImportPreview(null);
+      setRxImportError('Paste or upload a valid signed .kinesis-rx.json file.');
+      return;
+    }
+    let active = true;
+    void verifyPrescription(parsed).then((check) => {
+      if (!active) return;
+      setRxImportPreview({ rx: parsed, check });
+      setRxImportError(null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [rxImportText]);
+
+  const handleExportSignedRx = async () => {
+    setRxBusy(true);
+    try {
+      const keypair = await generateClinicianKeypair();
+      const fingerprint = await computeKeyFingerprint(keypair.publicKeyB64);
+      const issuedAt = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+      const signed = await signPrescription(
+        {
+          schema_version: 1,
+          clinician_label: clinicianLabel.trim() || 'Clinician',
+          issued_at_iso: issuedAt,
+          expires_at_iso: expiresAt,
+          patient_alias: store.profileDisplayName || 'Home User',
+          items: [
+            {
+              protocol_id: rxProtocol.id,
+              target_rom_deg: Math.round(rxCeilingDeg),
+              clinician_ceiling_deg: Math.min(180, Math.round(rxCeilingDeg + 15)),
+              sets: rxSets,
+              reps_per_set: rxReps,
+              hold_ms: rxHoldMs,
+              days_per_week: 4,
+              notes: soapNotes.trim(),
+            },
+          ],
+        },
+        keypair,
+      );
+      setSignedFingerprint(fingerprint);
+      downloadTextFile(
+        `${rxProtocol.id}.kinesis-rx.json`,
+        JSON.stringify(signed, null, 2),
+        'application/json',
+      );
+      showToast('Signed Ed25519 prescription downloaded.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to sign prescription.');
+    } finally {
+      setRxBusy(false);
+    }
+  };
+
+  const handleApplyImportedRx = async () => {
+    if (!rxImportPreview?.check.valid) return;
+    setRxBusy(true);
+    try {
+      const rawJson = JSON.stringify(rxImportPreview.rx);
+      if (vaultInfo.runtime === 'tauri') {
+        const trust = await trustVaultClinicianKey(
+          rxImportPreview.rx.clinician_label,
+          rxImportPreview.rx.ed25519_public_key_b64,
+        );
+        if (!trust.ok) {
+          setRxImportError(trust.error ?? 'Could not trust clinician key.');
+          return;
+        }
+      }
+      const res = await importSignedPrescription(store.activeProfileId, rawJson, vaultInfo.runtime === 'tauri');
+      if (!res.ok) {
+        setRxImportError(res.error ?? 'Could not import prescription.');
+        return;
+      }
+      const item = rxImportPreview.rx.items[0];
+      if (item) {
+        const nextStore: ClinicalStoreState = {
+          ...store,
+          usingSampleData: false,
+          currentDose: {
+            ...store.currentDose,
+            protocolId: item.protocol_id,
+            targetRomDeg: item.target_rom_deg,
+            sets: item.sets,
+            repsPerSet: item.reps_per_set,
+            holdMs: item.hold_ms,
+          },
+        };
+        saveClinicalStore(nextStore);
+        setStore(nextStore);
+        setRxProtocolId(item.protocol_id);
+        setRxCeilingDeg(item.target_rom_deg);
+        setRxSets(item.sets);
+        setRxReps(item.reps_per_set);
+        setRxHoldMs(item.hold_ms);
+      }
+      if (store.activeProfileId) {
+        setVaultPrescriptions(await listVaultPrescriptions(store.activeProfileId));
+      }
+      setRxImportText('');
+      setRxImportPreview(null);
+      showToast('Verified prescription applied to your plan.');
+    } finally {
+      setRxBusy(false);
+    }
+  };
+
+  const handleScanQrWithCamera = async () => {
+    if (!qrScanSupported || qrScanning) return;
+    setQrScanning(true);
+    setRxImportError(null);
+    let stream: MediaStream | null = null;
+    try {
+      const DetectorCtor = (
+        window as unknown as {
+          BarcodeDetector: new (opts: { formats: string[] }) => {
+            detect: (src: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+          };
+        }
+      ).BarcodeDetector;
+      const detector = new DetectorCtor({ formats: ['qr_code'] });
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.muted = true;
+      await video.play();
+      const deadline = Date.now() + 8000;
+      let found: string | null = null;
+      while (Date.now() < deadline && !found) {
+        const codes = await detector.detect(video);
+        const val = codes.find((c) => typeof c.rawValue === 'string' && c.rawValue.trim())?.rawValue;
+        if (val) found = val.trim();
+        else await new Promise((r) => window.setTimeout(r, 250));
+      }
+      if (found) {
+        setRxImportText(found);
+        showToast('QR code read.');
+      } else {
+        setRxImportError('No QR code detected. Try uploading or pasting the .json file.');
+      }
+    } catch (err) {
+      setRxImportError(err instanceof Error ? err.message : 'Camera QR scan unavailable.');
+    } finally {
+      stream?.getTracks().forEach((t) => t.stop());
+      setQrScanning(false);
+    }
+  };
+
+  const handleVerifyAudit = async () => {
+    setSecurityBusy(true);
+    try {
+      const count = await verifyVaultAuditChain();
+      if (count !== null) {
+        setVaultInfo((prev) => ({ ...prev, auditEntries: count }));
+        setSecurityMsg({ text: `Audit chain verified (${count} intact entries).`, tone: 'ok' });
+      } else {
+        setSecurityMsg({
+          text: 'Audit-chain verification runs inside the encrypted Tauri vault.',
+          tone: 'ok',
+        });
+      }
+    } finally {
+      setSecurityBusy(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setSecurityBusy(true);
+    setSecurityMsg(null);
+    try {
+      const res = await exportEncryptedVaultBackup(backupPassphrase);
+      if (res.ok && res.b64) {
+        downloadTextFile('kinesis-backup.kvault.b64', res.b64, 'text/plain');
+        setBackupPassphrase('');
+        setSecurityMsg({ text: 'Encrypted backup downloaded.', tone: 'ok' });
+      } else {
+        setSecurityMsg({ text: res.error ?? 'Backup export failed.', tone: 'err' });
+      }
+    } finally {
+      setSecurityBusy(false);
+    }
+  };
+
+  const handleChangePin = async () => {
+    if (!store.activeProfileId) {
+      setSecurityMsg({ text: 'Unlock a Tauri vault profile to update its PIN.', tone: 'err' });
+      return;
+    }
+    setSecurityBusy(true);
+    setSecurityMsg(null);
+    try {
+      const res = await changeVaultPin(store.activeProfileId, currentPin || null, newPin || null);
+      if (res.ok) {
+        setCurrentPin('');
+        setNewPin('');
+        setSecurityMsg({ text: newPin ? 'Vault PIN updated.' : 'Vault PIN cleared.', tone: 'ok' });
+      } else {
+        setSecurityMsg({ text: res.error ?? 'Could not update PIN.', tone: 'err' });
+      }
+    } finally {
+      setSecurityBusy(false);
+    }
+  };
+
+  const handleRotateDek = async () => {
+    setSecurityBusy(true);
+    setSecurityMsg(null);
+    try {
+      const res = await rotateVaultEncryptionKey();
+      if (res.ok) {
+        setSecurityMsg({ text: 'Vault encryption key rotated cleanly.', tone: 'ok' });
+      } else {
+        setSecurityMsg({ text: res.error ?? 'Could not rotate encryption key.', tone: 'err' });
+      }
+    } finally {
+      setSecurityBusy(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -891,18 +1174,187 @@ export function ClinicalRxView({
                 </div>
               </div>
 
+              <label htmlFor={rxClinicianId} className="mt-4 block w-full text-left text-xs font-medium text-[var(--ink-secondary)]">
+                Signer label
+                <input
+                  id={rxClinicianId}
+                  type="text"
+                  value={clinicianLabel}
+                  onChange={(e) => setClinicianLabel(e.target.value)}
+                  className="mt-1 min-h-10 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-well)] px-3 text-xs text-[var(--ink-primary)]"
+                />
+              </label>
+
               <button
                 type="button"
-                onClick={() => {
-                  downloadTextFile(`${rxProtocol.id}.kinesis-rx.json`, rxCompactPayload, 'application/json');
-                  showToast('Prescription file downloaded.');
-                }}
-                className="btn-tactile mt-5 min-h-11 w-full rounded-full bg-[var(--accent)] px-4 text-xs font-bold text-white hover:bg-[var(--accent-hover)]"
+                disabled={rxBusy}
+                onClick={() => void handleExportSignedRx()}
+                className="btn-tactile mt-4 min-h-11 w-full rounded-full bg-[var(--accent)] px-4 text-xs font-bold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
               >
-                Save Prescription File
+                {rxBusy ? 'Signing…' : 'Save Signed Prescription (.json)'}
               </button>
+
+              {signedFingerprint && (
+                <div className="mt-2.5 w-full rounded-xl bg-[var(--surface-well)] p-2.5 text-left text-[11px] text-[var(--ink-secondary)]">
+                  <div className="font-semibold text-[var(--accent-ink)]">Ed25519 Signed</div>
+                  <div className="mt-0.5 truncate font-mono">{signedFingerprint.slice(0, 24)}…</div>
+                </div>
+              )}
             </aside>
           </div>
+
+          {/* Import Signed Clinician Prescription */}
+          <section className="surface-card rounded-[24px] p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                  Import Signed Prescription
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
+                  Verify an offline Ed25519-signed <span className="font-mono">.kinesis-rx.json</span> file from your clinician before applying it.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <label
+                  htmlFor={rxFileId}
+                  className="btn-tactile inline-flex min-h-10 cursor-pointer items-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-semibold text-[var(--ink-primary)]"
+                >
+                  Upload .json
+                  <input
+                    id={rxFileId}
+                    type="file"
+                    accept=".json,application/json"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void file.text().then(setRxImportText);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                {qrScanSupported && (
+                  <button
+                    type="button"
+                    disabled={qrScanning}
+                    onClick={() => void handleScanQrWithCamera()}
+                    className="btn-tactile min-h-10 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-semibold text-[var(--ink-primary)] disabled:opacity-50"
+                  >
+                    {qrScanning ? 'Scanning…' : 'Scan QR with Camera'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <label htmlFor={rxImportId} className="mt-4 block text-xs font-semibold text-[var(--ink-secondary)]">
+              Prescription JSON payload
+            </label>
+            <textarea
+              id={rxImportId}
+              rows={3}
+              value={rxImportText}
+              onChange={(e) => setRxImportText(e.target.value)}
+              placeholder='Paste signed {"schema_version":1,...} prescription JSON here'
+              className="mt-1.5 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-well)] p-3 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+
+            {rxImportError && (
+              <p
+                role="alert"
+                className="mt-3 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--rose-ink)]"
+              >
+                {rxImportError}
+              </p>
+            )}
+
+            {rxImportPreview && (
+              <div
+                className={`mt-3 rounded-2xl border p-4 text-xs ${
+                  rxImportPreview.check.valid
+                    ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
+                    : 'border-[var(--rose-border)] bg-[var(--rose-soft)]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className={`font-bold ${
+                      rxImportPreview.check.valid
+                        ? 'text-[var(--accent-ink)]'
+                        : 'text-[var(--rose-ink)]'
+                    }`}
+                  >
+                    {rxImportPreview.check.valid
+                      ? 'Valid Ed25519 Signature'
+                      : `Verification Failed: ${rxImportPreview.check.reason ?? 'Invalid signature'}`}
+                  </span>
+                  {rxImportPreview.check.fingerprint && (
+                    <span className="font-mono text-[11px] text-[var(--ink-secondary)]">
+                      Key {rxImportPreview.check.fingerprint.slice(0, 16)}…
+                    </span>
+                  )}
+                </div>
+                {rxImportPreview.rx.items[0] && (
+                  <div className="mt-2 text-[var(--ink-primary)]">
+                    <span className="font-semibold">{rxImportPreview.rx.clinician_label}</span>
+                    {' · '}
+                    {findProtocol(rxImportPreview.rx.items[0].protocol_id).meta.name}
+                    {' · '}
+                    {rxImportPreview.rx.items[0].sets} × {rxImportPreview.rx.items[0].reps_per_set}
+                    {' · '}
+                    Target {Math.round(rxImportPreview.rx.items[0].target_rom_deg)}°
+                  </div>
+                )}
+                {rxImportPreview.check.valid && (
+                  <button
+                    type="button"
+                    disabled={rxBusy}
+                    onClick={() => void handleApplyImportedRx()}
+                    className="btn-tactile mt-3 min-h-10 rounded-full bg-[var(--accent)] px-5 text-xs font-bold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    Trust Clinician &amp; Apply Plan
+                  </button>
+                )}
+              </div>
+            )}
+
+            {vaultPrescriptions.length > 0 && (
+              <div className="mt-4 border-t border-[var(--border-hairline)] pt-4">
+                <h3 className="text-xs font-bold text-[var(--ink-primary)]">Stored Vault Prescriptions</h3>
+                <ul className="mt-2 space-y-2">
+                  {vaultPrescriptions.map((vp) => (
+                    <li
+                      key={vp.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--surface-well)] px-3.5 py-2.5 text-xs"
+                    >
+                      <div>
+                        <span className="font-semibold text-[var(--ink-primary)]">{vp.clinician_label}</span>
+                        <span className="ml-2 text-[var(--ink-muted)]">
+                          {vp.imported_at.slice(0, 10)}
+                          {vp.revoked_at ? ' · Revoked' : ' · Active'}
+                        </span>
+                      </div>
+                      {!vp.revoked_at && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void revokeVaultPrescription(store.activeProfileId, vp.id).then(async (r) => {
+                              if (r.ok && store.activeProfileId) {
+                                setVaultPrescriptions(await listVaultPrescriptions(store.activeProfileId));
+                                showToast('Prescription revoked.');
+                              }
+                            });
+                          }}
+                          className="btn-tactile min-h-9 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-3 text-[11px] font-semibold text-[var(--ink-primary)]"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
 
           {/* Reports & Privacy Cards */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -1003,6 +1455,14 @@ export function ClinicalRxView({
               </label>
 
               <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-3">
+                <button
+                  type="button"
+                  disabled={securityBusy}
+                  onClick={() => void handleVerifyAudit()}
+                  className="btn-tactile min-h-10 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-semibold text-[var(--ink-primary)] disabled:opacity-50"
+                >
+                  Verify Audit Chain
+                </button>
                 {vaultInfo.runtime === 'tauri' && onOpenVaultLock && (
                   <button
                     type="button"
@@ -1022,6 +1482,96 @@ export function ClinicalRxView({
                   </button>
                 )}
               </div>
+
+              {securityMsg && (
+                <p
+                  role="status"
+                  className={`rounded-xl border px-3.5 py-2 text-xs font-medium ${
+                    securityMsg.tone === 'err'
+                      ? 'border-[var(--rose-border)] bg-[var(--rose-soft)] text-[var(--rose-ink)]'
+                      : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                  }`}
+                >
+                  {securityMsg.text}
+                </p>
+              )}
+
+              <details className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)] p-3.5 text-xs">
+                <summary className="cursor-pointer font-semibold text-[var(--ink-primary)]">
+                  Vault Security &amp; Encrypted Backup
+                </summary>
+                <div className="mt-3 space-y-3">
+                  {vaultInfo.runtime !== 'tauri' && (
+                    <p className="text-[11px] text-[var(--ink-secondary)]">
+                      Running in browser preview. Encrypted backup, PIN changes, and DEK rotation activate inside the native Tauri desktop/mobile app.
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label htmlFor={backupPassId} className="min-w-44 flex-1 text-[11px] font-medium text-[var(--ink-secondary)]">
+                      Backup passphrase (8+ chars)
+                      <input
+                        id={backupPassId}
+                        type="password"
+                        value={backupPassphrase}
+                        onChange={(e) => setBackupPassphrase(e.target.value)}
+                        className="mt-1 min-h-10 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 text-xs text-[var(--ink-primary)]"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={securityBusy || vaultInfo.runtime !== 'tauri'}
+                      onClick={() => void handleExportBackup()}
+                      className="btn-tactile min-h-10 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-semibold text-[var(--ink-primary)] disabled:opacity-50"
+                    >
+                      Export Encrypted Backup
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label htmlFor={curPinId} className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                      Current PIN
+                      <input
+                        id={curPinId}
+                        type="password"
+                        inputMode="numeric"
+                        value={currentPin}
+                        onChange={(e) => setCurrentPin(e.target.value)}
+                        className="mt-1 min-h-10 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 text-xs text-[var(--ink-primary)]"
+                      />
+                    </label>
+                    <label htmlFor={newPinId} className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                      New PIN (blank clears)
+                      <input
+                        id={newPinId}
+                        type="password"
+                        inputMode="numeric"
+                        value={newPin}
+                        onChange={(e) => setNewPin(e.target.value)}
+                        className="mt-1 min-h-10 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 text-xs text-[var(--ink-primary)]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={securityBusy || vaultInfo.runtime !== 'tauri'}
+                      onClick={() => void handleChangePin()}
+                      className="btn-tactile min-h-10 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-semibold text-[var(--ink-primary)] disabled:opacity-50"
+                    >
+                      Set / Change PIN
+                    </button>
+                    <button
+                      type="button"
+                      disabled={securityBusy || vaultInfo.runtime !== 'tauri'}
+                      onClick={() => void handleRotateDek()}
+                      className="btn-tactile min-h-10 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-semibold text-[var(--ink-primary)] disabled:opacity-50"
+                    >
+                      Rotate Encryption Key
+                    </button>
+                  </div>
+                </div>
+              </details>
             </section>
           </div>
         </div>

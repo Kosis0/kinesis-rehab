@@ -10,13 +10,23 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import { loadClinicalStore } from '../clinicalLogic';
 import {
+  generateClinicianKeypair,
+  signPrescription,
+} from '../prescriptionCrypto';
+import {
   adaptDoseNativeOrLocal,
+  changeVaultPin,
   createVaultProfile,
+  exportEncryptedVaultBackup,
   generateClinicalFhirBundle,
   generateClinicalSoapHtml,
   getVaultBootstrapState,
+  hydrateStoreFromVault,
+  importSignedPrescription,
+  rotateVaultEncryptionKey,
   syncPromToVault,
   syncSessionToVault,
+  trustVaultClinicianKey,
   unlockVaultProfile,
   verifyVaultAuditChain,
 } from '../vaultBridge';
@@ -137,5 +147,107 @@ describe('vaultBridge', () => {
       await generateClinicalFhirBundle(store, 'ortho_shoulder_abduction', 'Shoulder', '89842-2'),
     ).toBe('{"resourceType":"Bundle","entry":[]}');
     expect(await verifyVaultAuditChain()).toBe(42);
+  });
+
+  it('hydrates sessions and active signed prescriptions from Tauri vault and verifies offline rx in browser', async () => {
+    const kp = await generateClinicianKeypair();
+    const signed = await signPrescription(
+      {
+        schema_version: 1,
+        clinician_label: 'Dr. Rivera, PT',
+        issued_at_iso: '2026-12-25T09:00:00.000Z',
+        expires_at_iso: '2027-02-01T09:00:00.000Z',
+        patient_alias: 'Alex',
+        items: [
+          {
+            protocol_id: 'ortho_shoulder_flexion',
+            target_rom_deg: 105,
+            clinician_ceiling_deg: 120,
+            sets: 4,
+            reps_per_set: 8,
+            hold_ms: 2000,
+            days_per_week: 4,
+            notes: 'Smooth control.',
+          },
+        ],
+      },
+      kp,
+    );
+    const rxJson = JSON.stringify(signed);
+
+    // Browser verification fallback
+    setTauriWindow(false);
+    const browserImport = await importSignedPrescription(null, rxJson, false);
+    expect(browserImport.ok).toBe(true);
+    expect(browserImport.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect((await exportEncryptedVaultBackup('supersecret')).ok).toBe(false);
+
+    // Tauri hydration + security commands
+    setTauriWindow(true);
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'list_sessions':
+          return [
+            {
+              id: 'vault-s1',
+              profile_id: 'prof-1',
+              protocol_id: 'ortho_shoulder_flexion',
+              started_at: '2026-12-24T12:00:00Z',
+              ended_at: '2026-12-24T12:10:00Z',
+              day_index: 1,
+              mean_rom_deg: 98,
+              peak_rom_deg: 104,
+              rep_count: 10,
+              mean_ldlj: -6.4,
+              mean_lsi_pct: 94,
+              mean_dtw_score: 88,
+              mean_confidence: 0.93,
+              post_nprs: 1,
+              post_rpe: 4,
+              device_tier: 'lite',
+            },
+          ];
+        case 'list_prescriptions':
+          return [
+            {
+              id: 'rx-1',
+              profile_id: 'prof-1',
+              clinician_label: 'Dr. Rivera, PT',
+              issued_at_iso: signed.issued_at_iso,
+              verified_public_key_b64: signed.ed25519_public_key_b64,
+              payload_json: rxJson,
+              imported_at: '2026-12-25T10:00:00Z',
+              expires_at_iso: signed.expires_at_iso,
+              revoked_at: null,
+            },
+          ];
+        case 'export_encrypted_backup_b64':
+          return 'S1ZMVDI=';
+        case 'change_pin':
+          return null;
+        case 'rotate_vault_dek':
+          return null;
+        case 'trust_clinician_key':
+          return 'fp-abc';
+        case 'import_prescription':
+          return { id: 'rx-new', clinician_trusted: true, key_fingerprint: 'fp-abc' };
+        default:
+          throw new Error(`Unexpected IPC command: ${cmd}`);
+      }
+    });
+
+    const hydrated = await hydrateStoreFromVault('prof-1', loadClinicalStore());
+    expect(hydrated.usingSampleData).toBe(false);
+    expect(hydrated.sessions).toHaveLength(1);
+    expect(hydrated.sessions[0]?.id).toBe('vault-s1');
+    expect(hydrated.currentDose.protocolId).toBe('ortho_shoulder_flexion');
+    expect(hydrated.currentDose.targetRomDeg).toBe(105);
+    expect(hydrated.currentDose.sets).toBe(4);
+
+    expect((await exportEncryptedVaultBackup('longpassphrase')).b64).toBe('S1ZMVDI=');
+    expect((await changeVaultPin('prof-1', '1234', '5678')).ok).toBe(true);
+    expect((await rotateVaultEncryptionKey()).ok).toBe(true);
+    expect((await trustVaultClinicianKey('Dr. Rivera, PT', signed.ed25519_public_key_b64)).fingerprint).toBe('fp-abc');
+    expect((await importSignedPrescription('prof-1', rxJson, true)).clinicianTrusted).toBe(true);
   });
 });

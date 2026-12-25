@@ -18,11 +18,14 @@ export interface WorkoutTopBarProps {
   repInSet: number;
   repsPerSet: number;
   voiceVerbosity: VoiceCoachVerbosity;
+  micListening?: boolean;
+  vadActive?: boolean;
   paused: boolean;
   safetyPaused: boolean;
   statusLabel: string;
   statusDot: string;
   onCycleVoiceVerbosity: () => void;
+  onToggleMic?: () => void;
   onTogglePause: () => void;
   onPainPause: () => void;
   onOpenSettings: () => void;
@@ -41,11 +44,14 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
   repInSet,
   repsPerSet,
   voiceVerbosity,
+  micListening = false,
+  vadActive = false,
   paused,
   safetyPaused,
   statusLabel,
   statusDot,
   onCycleVoiceVerbosity,
+  onToggleMic,
   onTogglePause,
   onPainPause,
   onOpenSettings,
@@ -90,6 +96,30 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
           <span>Voice: {VOICE_VERBOSITY_LABELS[voiceVerbosity]}</span>
         </button>
 
+        {onToggleMic && (
+          <button
+            type="button"
+            onClick={onToggleMic}
+            aria-pressed={micListening}
+            aria-label="Toggle hands-free microphone listening"
+            className={`btn-tactile stage-glass inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition ${
+              micListening ? 'text-emerald-200' : 'text-white'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                vadActive
+                  ? 'bg-emerald-300'
+                  : micListening
+                    ? 'bg-teal-300 status-pulse'
+                    : 'bg-white/45'
+              }`}
+            />
+            <span>{micListening ? 'Mic On' : 'Mic'}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onTogglePause}
@@ -101,7 +131,7 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
         <button
           type="button"
           onClick={onPainPause}
-          className="btn-tactile inline-flex min-h-11 items-center gap-1.5 rounded-full border border-rose-300/80 bg-[#ad1437] px-3.5 text-xs font-bold text-white shadow-sm hover:bg-[#c81841]"
+          className="btn-tactile inline-flex min-h-11 items-center gap-1.5 rounded-full border border-rose-300/80 bg-[#960f2e] px-3.5 text-xs font-bold text-white shadow-sm hover:bg-[#ad1437]"
         >
           <span aria-hidden="true">■</span>
           <span>I Feel Pain</span>

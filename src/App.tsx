@@ -9,7 +9,7 @@ import { HemineglectAnchor } from './accessibility/HemineglectAnchor';
 import type { ProfileDto } from './bindings';
 import type { StudioModeId } from './camera/studioModes';
 import { loadClinicalStore, saveClinicalStore } from './clinical/clinicalLogic';
-import { getVaultBootstrapState } from './clinical/vaultBridge';
+import { getVaultBootstrapState, hydrateStoreFromVault } from './clinical/vaultBridge';
 import type { DemoPersona } from './demo/poseSynth';
 import { loadKinesisWasm, type KinesisWasmModule } from './demo/wasm';
 import type { ClinicalSubTab } from './studio/ClinicalRxView';
@@ -141,12 +141,28 @@ function KinesisShell() {
   const [vaultLocked, setVaultLocked] = useState(false);
 
   useEffect(() => {
-    void getVaultBootstrapState().then((boot) => {
-      if (boot.runtime === 'tauri') {
-        setVaultProfiles(boot.profiles);
-        setVaultLocked(boot.locked);
+    let active = true;
+    void getVaultBootstrapState().then(async (boot) => {
+      if (!active || boot.runtime !== 'tauri') return;
+      setVaultProfiles(boot.profiles);
+      setVaultLocked(boot.locked);
+      if (!boot.locked && boot.profiles.length > 0) {
+        const cur = loadClinicalStore();
+        const selected =
+          boot.profiles.find((p) => p.id === cur.activeProfileId) ?? boot.profiles[0]!;
+        const hydrated = await hydrateStoreFromVault(selected.id, {
+          ...cur,
+          activeProfileId: selected.id,
+          profileDisplayName: selected.display_name,
+        });
+        if (!active) return;
+        saveClinicalStore(hydrated);
+        setStoreRevision((n) => n + 1);
       }
     });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -219,14 +235,17 @@ function KinesisShell() {
         open={vaultLocked && vaultProfiles.length > 0}
         profiles={vaultProfiles}
         onUnlocked={(profile) => {
-          const cur = loadClinicalStore();
-          saveClinicalStore({
-            ...cur,
-            activeProfileId: profile.id,
-            profileDisplayName: profile.display_name,
-          });
-          setVaultLocked(false);
-          setStoreRevision((n) => n + 1);
+          void (async () => {
+            const cur = loadClinicalStore();
+            const hydrated = await hydrateStoreFromVault(profile.id, {
+              ...cur,
+              activeProfileId: profile.id,
+              profileDisplayName: profile.display_name,
+            });
+            saveClinicalStore(hydrated);
+            setVaultLocked(false);
+            setStoreRevision((n) => n + 1);
+          })();
         }}
       />
 
