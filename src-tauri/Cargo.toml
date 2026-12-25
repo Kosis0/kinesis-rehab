@@ -1,0 +1,34 @@
+[package]
+name = "kinesis-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "kinesis_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+kinesis-core.workspace = true
+kinesis-fhir.workspace = true
+kinesis-rx.workspace = true
+kinesis-vault.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta-typescript = "0.0.16"
+tauri = { version = "2.13", features = ["specta"] }
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
+zeroize.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+kinesis-speech.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+kinesis-speech = { path = "../crates/kinesis-speech", default-features = false }
