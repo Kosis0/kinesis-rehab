@@ -1,5 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  NEURAL_VOICE_PRESETS,
+  type VoiceEngineMode,
+} from '../audio/cloudTtsClient';
+import type { VoiceCoachVerbosity } from '../audio/workoutVoiceCoach';
+import { useAuth } from '../auth/AuthContext';
+import { CustomSelect } from '../components/CustomSelect';
+import { useSheetSwipeDismiss } from '../hooks/useSheetSwipeDismiss';
+import { resetAppSettings, useAppSettings } from '../settings/appSettings';
+import { listVideoDevices, type CameraDeviceInfo } from '../vision/camera';
+import {
   useAccessibility,
   type ClinicalTheme,
   type HemineglectMode,
@@ -50,12 +60,25 @@ const TEXT_SCALES: ReadonlyArray<{ id: TextScale; label: string; desc: string }>
   { id: '130', label: '130%', desc: 'Extra large' },
 ];
 
-type DrawerTab = 'display' | 'comfort';
+const VERBOSITY_OPTIONS: ReadonlyArray<{ id: VoiceCoachVerbosity; label: string; desc: string }> = [
+  { id: 'full', label: 'Full', desc: 'Phase cues & counts' },
+  { id: 'minimal', label: 'Minimal', desc: 'Milestones only' },
+  { id: 'muted', label: 'Muted', desc: 'Silent coach' },
+];
+
+const ENGINE_OPTIONS: ReadonlyArray<{ id: VoiceEngineMode; label: string; desc: string }> = [
+  { id: 'local_os', label: 'Device Voice', desc: 'Built-in & private' },
+  { id: 'chimes_only', label: 'Chimes Only', desc: 'Calm tones' },
+  { id: 'cloud_neural', label: 'Cloud Neural', desc: 'Optional online voice' },
+];
+
+type SettingsTab = 'account' | 'appearance' | 'voice' | 'camera';
 
 /**
- * Fluid, non-scrolling tabbed Display & Comfort sheet:
- * - Mobile: native bottom sheet anchored above thumb reach
- * - Desktop: compact centered modal dialog
+ * Unified App Settings sheet:
+ * - Appearance: themes, text size, comfort aids
+ * - Voice & Audio: coach verbosity, voice engine, optional neural preset
+ * - Camera & Tracking: camera picker, tracking speed, hardware, opt-in hand gestures
  */
 export function AccessibilityDrawer() {
   const {
@@ -71,17 +94,33 @@ export function AccessibilityDrawer() {
     resetDefaults,
   } = useAccessibility();
 
+  const auth = useAuth();
+  const [appSettings, updateAppSettings] = useAppSettings();
+  const [devices, setDevices] = useState<CameraDeviceInfo[]>([]);
+  const [tab, setTab] = useState<SettingsTab>('appearance');
+  const [nameDraft, setNameDraft] = useState(auth.user?.displayName ?? '');
+  const [accountMsg, setAccountMsg] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
+  const [accountBusy, setAccountBusy] = useState(false);
+
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
   const calmId = useId();
   const solidId = useId();
-  const [tab, setTab] = useState<DrawerTab>('display');
+  const gesturesId = useId();
+  const cameraSelectId = useId();
+  const accountNameId = useId();
+  const { handleProps } = useSheetSwipeDismiss(dialogRef, () => setDrawerOpen(false), drawerOpen);
+
+  useEffect(() => {
+    setNameDraft(auth.user?.displayName ?? '');
+  }, [auth.user?.displayName, drawerOpen]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (drawerOpen && !dialog.open) {
       dialog.showModal();
+      void listVideoDevices().then(setDevices);
     } else if (!drawerOpen && dialog.open) {
       dialog.close();
     }
@@ -112,21 +151,40 @@ export function AccessibilityDrawer() {
     };
   }, []);
 
+  const cameraOptions = [
+    { value: '', label: 'Auto (Front Camera)' },
+    ...devices.map((d) => ({ value: d.deviceId, label: d.label })),
+  ];
+
+  const handleResetAll = () => {
+    resetDefaults();
+    updateAppSettings(resetAppSettings());
+  };
+
   return (
     <dialog
       ref={dialogRef}
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby={titleId}
-      onClose={() => setDrawerOpen(false)}
-      className="kinesis-sheet studio-card w-full max-w-full rounded-t-[28px] border-x-0 border-b-0 bg-[var(--surface-card)] p-0 text-[var(--ink-primary)] sm:inset-auto sm:m-auto sm:max-w-[500px] sm:rounded-[28px] sm:border"
+      onClose={(e) => {
+        if (e.target !== dialogRef.current) return;
+        setDrawerOpen(false);
+      }}
+      className="kinesis-sheet studio-card w-full max-w-full rounded-t-[28px] border-x-0 border-b-0 bg-[var(--surface-card)] p-0 text-[var(--ink-primary)] sm:inset-auto sm:m-auto sm:max-w-[540px] sm:rounded-[28px] sm:border"
     >
-      <div className="flex flex-col max-h-[82dvh]">
+      <div className="flex max-h-[86dvh] flex-col">
         {/* Sticky Header */}
-        <div className="shrink-0 border-b border-[var(--border-hairline)] px-5 pb-3 pt-2.5 sm:pt-5">
-          <div aria-hidden="true" className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--border-strong)] sm:hidden" />
+        <div
+          {...handleProps}
+          className="shrink-0 border-b border-[var(--border-hairline)] px-5 pb-3 pt-2.5 sm:pt-5"
+        >
+          <div
+            aria-hidden="true"
+            className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--border-strong)] sm:hidden"
+          />
           <div className="flex items-center justify-between gap-3">
-            <h1 id={titleId} className="text-lg font-bold tracking-[-0.025em]">
-              Display &amp; Comfort
+            <h1 id={titleId} className="text-lg font-extrabold tracking-[-0.025em]">
+              Settings
             </h1>
             <button
               type="button"
@@ -137,45 +195,154 @@ export function AccessibilityDrawer() {
             </button>
           </div>
 
-          {/* 2-tab segmented control keeps everything on ONE screen */}
           <div
             role="tablist"
-            aria-label="Display settings sections"
-            className="mt-3 grid grid-cols-2 gap-1 rounded-2xl bg-[var(--surface-well)] p-1"
+            aria-label="Settings sections"
+            className="mt-3 grid grid-cols-4 gap-1 rounded-2xl bg-[var(--surface-well)] p-1"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'display'}
-              onClick={() => setTab('display')}
-              className={`btn-tactile min-h-10 rounded-xl text-xs font-bold transition ${
-                tab === 'display'
-                  ? 'bg-[var(--surface-card)] text-[var(--accent-ink)] shadow-xs'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              Theme &amp; Text
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'comfort'}
-              onClick={() => setTab('comfort')}
-              className={`btn-tactile min-h-10 rounded-xl text-xs font-bold transition ${
-                tab === 'comfort'
-                  ? 'bg-[var(--surface-card)] text-[var(--accent-ink)] shadow-xs'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              Motion &amp; Aids
-            </button>
+            {([
+              { id: 'account', label: 'Account' },
+              { id: 'appearance', label: 'Display' },
+              { id: 'voice', label: 'Voice' },
+              { id: 'camera', label: 'Camera' },
+            ] as const).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                onClick={() => setTab(t.id)}
+                className={`btn-tactile min-h-10 rounded-xl px-1.5 text-xs font-bold transition ${
+                  tab === t.id
+                    ? 'bg-[var(--surface-card)] text-[var(--accent-ink)] shadow-xs'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Tab Panel Content (fits cleanly without endless scrolling) */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 pb-[max(env(safe-area-inset-bottom,0px),18px)]">
-          {tab === 'display' ? (
+        {/* Tab Panel Content */}
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 pb-[max(env(safe-area-inset-bottom,0px),18px)]">
+          {tab === 'account' && (
             <div className="space-y-4">
+              <div className="flex items-center gap-3.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)] p-4">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-base font-extrabold text-white">
+                  {(auth.user?.displayName?.trim()[0] ?? 'K').toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-extrabold text-[var(--ink-primary)]">
+                    {auth.user?.displayName || 'My Profile'}
+                  </div>
+                  <div className="truncate text-xs text-[var(--ink-secondary)]">
+                    {auth.user?.email || 'Signed in'}
+                  </div>
+                </div>
+              </div>
+
+              {accountMsg && (
+                <div
+                  role={accountMsg.tone === 'err' ? 'alert' : 'status'}
+                  className={`rounded-2xl border px-3.5 py-2.5 text-xs font-semibold ${
+                    accountMsg.tone === 'err'
+                      ? 'border-[var(--rose-border)] bg-[var(--rose-soft)] text-[var(--rose-ink)]'
+                      : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                  }`}
+                >
+                  {accountMsg.text}
+                </div>
+              )}
+
+              <div className="space-y-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)]/70 p-4">
+                <label
+                  htmlFor={accountNameId}
+                  className="block text-xs font-bold text-[var(--ink-primary)]"
+                >
+                  Display name
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id={accountNameId}
+                    type="text"
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    className="min-h-11 min-w-0 flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 text-sm text-[var(--ink-primary)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={accountBusy || !nameDraft.trim()}
+                    onClick={() => {
+                      void (async () => {
+                        setAccountBusy(true);
+                        setAccountMsg(null);
+                        try {
+                          const res = await auth.updateDisplayName(nameDraft);
+                          setAccountMsg(
+                            res.ok
+                              ? { text: 'Display name saved.', tone: 'ok' }
+                              : { text: res.error ?? 'Could not save name.', tone: 'err' },
+                          );
+                        } finally {
+                          setAccountBusy(false);
+                        }
+                      })();
+                    }}
+                    className="btn-tactile min-h-11 shrink-0 rounded-xl bg-[var(--accent)] px-4 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)]/70 p-4">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[var(--ink-primary)]">Cloud Sync</div>
+                  <div className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                    {auth.syncStatus === 'syncing'
+                      ? 'Syncing your progress…'
+                      : auth.syncStatus === 'synced'
+                        ? auth.lastSyncedAt
+                          ? `Synced · ${new Date(auth.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                          : 'Up to date'
+                        : auth.syncStatus === 'offline'
+                          ? 'Offline — saved on this device'
+                          : auth.syncStatus === 'error'
+                            ? auth.syncError || 'Sync paused — tap Retry'
+                            : 'Ready to sync'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={auth.syncStatus === 'syncing'}
+                  onClick={() => void auth.syncNow()}
+                  className="btn-tactile min-h-10 shrink-0 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-bold text-[var(--ink-primary)] disabled:opacity-50"
+                >
+                  {auth.syncStatus === 'error' ? 'Retry' : 'Sync Now'}
+                </button>
+              </div>
+
+              <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                Camera video and body tracking stay strictly on your device. Only your plan,
+                completed sessions, check-ins, and preferences sync to your account.
+              </p>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  void auth.signOut();
+                }}
+                className="btn-tactile min-h-12 w-full rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-soft)] px-4 text-xs font-bold text-[var(--rose-ink)]"
+              >
+                Sign Out
+              </button>
+            </div>
+          )}
+
+          {tab === 'appearance' && (
+            <>
               <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="Display theme">
                 {THEME_OPTIONS.map((opt) => {
                   const active = settings.theme === opt.id;
@@ -212,9 +379,7 @@ export function AccessibilityDrawer() {
               </div>
 
               <div>
-                <div className="mb-2 text-xs font-bold text-[var(--ink-secondary)]">
-                  Text Size
-                </div>
+                <div className="mb-2 text-xs font-bold text-[var(--ink-secondary)]">Text Size</div>
                 <div className="grid grid-cols-3 gap-2" role="group" aria-label="Typography scale">
                   {TEXT_SCALES.map((opt) => {
                     const active = settings.textScale === opt.id;
@@ -252,34 +417,244 @@ export function AccessibilityDrawer() {
                 </span>
                 <span className="text-xs font-bold text-[var(--accent-ink)]">Apply →</span>
               </button>
-            </div>
-          ) : (
-            <div className="space-y-3.5">
+
+              <details className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)]/70 p-3.5">
+                <summary className="cursor-pointer list-none text-xs font-bold text-[var(--ink-primary)]">
+                  Motion &amp; Visual Attention Aids
+                </summary>
+                <div className="mt-3 space-y-3">
+                  <div>
+                    <div className="mb-1.5 text-[11px] font-bold text-[var(--ink-secondary)]">
+                      Visual Attention Anchor (Hemineglect)
+                    </div>
+                    <div
+                      className="grid grid-cols-3 gap-2"
+                      role="group"
+                      aria-label="Hemineglect spatial anchor side"
+                    >
+                      {HEMINEGLECT_OPTIONS.map((opt) => {
+                        const active = settings.hemineglect === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setHemineglect(opt.id)}
+                            className={`btn-tactile flex min-h-12 flex-col items-center justify-center rounded-xl border p-2 text-center ${
+                              active
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                                : 'border-[var(--border-hairline)] bg-[var(--surface-card)]'
+                            }`}
+                          >
+                            <span className="text-xs font-bold text-[var(--ink-primary)]">{opt.label}</span>
+                            <span className="text-[10.5px] text-[var(--ink-secondary)]">{opt.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <label
+                    htmlFor={calmId}
+                    className="flex min-h-13 cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3.5 py-2.5"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-[var(--ink-primary)]">Calm Motion</div>
+                      <div className="text-[11px] text-[var(--ink-secondary)]">
+                        Turn off slide and entry animations
+                      </div>
+                    </div>
+                    <input
+                      id={calmId}
+                      type="checkbox"
+                      checked={settings.calmMotion}
+                      onChange={(e) => setCalmMotion(e.target.checked)}
+                      className="h-5 w-5 accent-[var(--accent)]"
+                    />
+                  </label>
+
+                  <label
+                    htmlFor={solidId}
+                    className="flex min-h-13 cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3.5 py-2.5"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-[var(--ink-primary)]">Solid Surfaces</div>
+                      <div className="text-[11px] text-[var(--ink-secondary)]">
+                        Use solid cards with maximum clarity
+                      </div>
+                    </div>
+                    <input
+                      id={solidId}
+                      type="checkbox"
+                      checked={settings.solidSurfaces}
+                      onChange={(e) => setSolidSurfaces(e.target.checked)}
+                      className="h-5 w-5 accent-[var(--accent)]"
+                    />
+                  </label>
+                </div>
+              </details>
+            </>
+          )}
+
+          {tab === 'voice' && (
+            <>
               <div>
                 <div className="mb-2 text-xs font-bold text-[var(--ink-secondary)]">
-                  Visual Attention Anchor (Hemineglect)
+                  Voice Coach Guidance
                 </div>
-                <div
-                  className="grid grid-cols-3 gap-2"
-                  role="group"
-                  aria-label="Hemineglect spatial anchor side"
-                >
-                  {HEMINEGLECT_OPTIONS.map((opt) => {
-                    const active = settings.hemineglect === opt.id;
+                <div className="grid grid-cols-3 gap-2" role="group" aria-label="Voice coach verbosity">
+                  {VERBOSITY_OPTIONS.map((opt) => {
+                    const active = appSettings.voiceVerbosity === opt.id;
                     return (
                       <button
                         key={opt.id}
                         type="button"
                         aria-pressed={active}
-                        onClick={() => setHemineglect(opt.id)}
-                        className={`btn-tactile flex min-h-13 flex-col items-center justify-center rounded-2xl border p-2.5 text-center ${
+                        onClick={() => updateAppSettings({ voiceVerbosity: opt.id })}
+                        className={`btn-tactile flex min-h-14 flex-col items-center justify-center rounded-2xl border p-2 text-center ${
                           active
                             ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                             : 'border-[var(--border-hairline)] bg-[var(--surface-well)] hover:border-[var(--border-strong)]'
                         }`}
                       >
                         <span className="text-xs font-bold text-[var(--ink-primary)]">{opt.label}</span>
-                        <span className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">{opt.desc}</span>
+                        <span className="mt-0.5 text-[10.5px] text-[var(--ink-secondary)]">{opt.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-2 text-xs font-bold text-[var(--ink-secondary)]">
+                  Voice Engine
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="group" aria-label="Voice engine">
+                  {ENGINE_OPTIONS.map((opt) => {
+                    const active = appSettings.voiceEngineMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => updateAppSettings({ voiceEngineMode: opt.id })}
+                        className={`btn-tactile flex min-h-14 flex-col items-start justify-center rounded-2xl border px-3.5 py-2 text-left sm:items-center sm:text-center ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--surface-well)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <span className="text-xs font-bold text-[var(--ink-primary)]">{opt.label}</span>
+                        <span className="mt-0.5 text-[10.5px] text-[var(--ink-secondary)]">{opt.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {appSettings.voiceEngineMode === 'cloud_neural' && (
+                <div>
+                  <div className="mb-2 text-xs font-bold text-[var(--ink-secondary)]">
+                    Neural Voice Preset
+                  </div>
+                  <div className="grid grid-cols-2 gap-2" role="group" aria-label="Neural voice preset">
+                    {NEURAL_VOICE_PRESETS.map((preset) => {
+                      const active = appSettings.neuralVoiceId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateAppSettings({ neuralVoiceId: preset.id })}
+                          className={`btn-tactile flex min-h-12 flex-col items-start justify-center rounded-xl border px-3 py-2 text-left ${
+                            active
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                              : 'border-[var(--border-hairline)] bg-[var(--surface-well)] text-[var(--ink-primary)]'
+                          }`}
+                        >
+                          <span className="text-xs font-bold">{preset.label}</span>
+                          <span className="text-[10.5px] text-[var(--ink-secondary)]">{preset.description}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === 'camera' && (
+            <>
+              <div>
+                <label
+                  htmlFor={cameraSelectId}
+                  className="mb-2 block text-xs font-bold text-[var(--ink-secondary)]"
+                >
+                  Preferred Camera
+                </label>
+                <CustomSelect
+                  id={cameraSelectId}
+                  sheetTitle="Preferred Camera"
+                  value={appSettings.cameraDeviceId}
+                  options={cameraOptions}
+                  onChange={(val) => updateAppSettings({ cameraDeviceId: val })}
+                />
+              </div>
+
+              <div>
+                <div className="mb-2 text-xs font-bold text-[var(--ink-secondary)]">
+                  Tracking Speed
+                </div>
+                <div className="grid grid-cols-2 gap-2" role="group" aria-label="Tracking speed">
+                  {([
+                    { id: 'lite', label: 'Fast & Smooth', desc: 'Best for phones' },
+                    { id: 'full', label: 'High Detail', desc: 'Best for PC' },
+                  ] as const).map((opt) => {
+                    const active = appSettings.trackingQuality === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => updateAppSettings({ trackingQuality: opt.id })}
+                        className={`btn-tactile flex min-h-14 flex-col items-start justify-center rounded-2xl border px-4 py-2 text-left ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--surface-well)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <span className="text-xs font-bold text-[var(--ink-primary)]">{opt.label}</span>
+                        <span className="text-[11px] text-[var(--ink-secondary)]">{opt.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-2 text-xs font-bold text-[var(--ink-secondary)]">
+                  Hardware Acceleration
+                </div>
+                <div className="grid grid-cols-2 gap-2" role="group" aria-label="Hardware acceleration">
+                  {([
+                    { id: 'GPU', label: 'GPU Accelerated', desc: 'Recommended' },
+                    { id: 'CPU', label: 'CPU Compatibility', desc: 'Fallback mode' },
+                  ] as const).map((opt) => {
+                    const active = appSettings.trackingHardware === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => updateAppSettings({ trackingHardware: opt.id })}
+                        className={`btn-tactile flex min-h-14 flex-col items-start justify-center rounded-2xl border px-4 py-2 text-left ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--surface-well)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <span className="text-xs font-bold text-[var(--ink-primary)]">{opt.label}</span>
+                        <span className="text-[11px] text-[var(--ink-secondary)]">{opt.desc}</span>
                       </button>
                     );
                   })}
@@ -287,56 +662,37 @@ export function AccessibilityDrawer() {
               </div>
 
               <label
-                htmlFor={calmId}
+                htmlFor={gesturesId}
                 className="flex min-h-14 cursor-pointer items-center justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)] px-4 py-3"
               >
                 <div>
-                  <div className="text-xs font-bold text-[var(--ink-primary)]">Calm Motion</div>
+                  <div className="text-xs font-bold text-[var(--ink-primary)]">
+                    Hand Gestures During Body Exercises
+                  </div>
                   <div className="text-[11px] text-[var(--ink-secondary)]">
-                    Turn off pulsing dots and slide animations
+                    Keep off on phones for the smoothest frame rate
                   </div>
                 </div>
                 <input
-                  id={calmId}
+                  id={gesturesId}
                   type="checkbox"
-                  checked={settings.calmMotion}
-                  onChange={(e) => setCalmMotion(e.target.checked)}
-                  className="h-5 w-5 accent-[var(--accent)]"
-                />
-              </label>
-
-              <label
-                htmlFor={solidId}
-                className="flex min-h-14 cursor-pointer items-center justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)] px-4 py-3"
-              >
-                <div>
-                  <div className="text-xs font-bold text-[var(--ink-primary)]">Solid Surfaces</div>
-                  <div className="text-[11px] text-[var(--ink-secondary)]">
-                    Use solid cards with maximum clarity
-                  </div>
-                </div>
-                <input
-                  id={solidId}
-                  type="checkbox"
-                  checked={settings.solidSurfaces}
-                  onChange={(e) => setSolidSurfaces(e.target.checked)}
-                  className="h-5 w-5 accent-[var(--accent)]"
+                  checked={appSettings.enableGestures}
+                  onChange={(e) => updateAppSettings({ enableGestures: e.target.checked })}
+                  className="h-5 w-5 shrink-0 accent-[var(--accent)]"
                 />
               </label>
 
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
-                  onClick={resetDefaults}
+                  onClick={handleResetAll}
                   className="btn-tactile min-h-10 rounded-full border border-[var(--border-hairline)] px-4 text-xs font-semibold text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 >
                   Reset defaults
                 </button>
-                <span className="font-mono text-[11px] text-[var(--ink-muted)]">
-                  Saved on device
-                </span>
+                <span className="font-mono text-[11px] text-[var(--ink-muted)]">Saved on device</span>
               </div>
-            </div>
+            </>
           )}
         </div>
       </div>

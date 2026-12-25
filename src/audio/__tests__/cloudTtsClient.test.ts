@@ -187,11 +187,14 @@ describe('CloudTtsSettings persistence', () => {
   const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
 
   beforeEach(() => {
+    vi.stubEnv('VITE_SUPABASE_URL', '');
+    vi.stubEnv('VITE_TTS_ENDPOINT', '');
     deleteGlobal('window');
     deleteGlobal('localStorage');
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     deleteGlobal('window');
     if (originalLocalStorage) {
       Object.defineProperty(globalThis, 'localStorage', originalLocalStorage);
@@ -269,6 +272,8 @@ describe('CloudTtsClient', () => {
   let urlCounter = 0;
 
   beforeEach(() => {
+    vi.stubEnv('VITE_SUPABASE_URL', '');
+    vi.stubEnv('VITE_TTS_ENDPOINT', '');
     MockHtmlAudio.instances = [];
     MockHtmlAudio.shouldRejectPlay = false;
     urlCounter = 0;
@@ -289,6 +294,7 @@ describe('CloudTtsClient', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     deleteGlobal('window');
     deleteGlobal('Audio');
     deleteGlobal('indexedDB');
@@ -606,6 +612,8 @@ describe('SpeechBridge + CloudTtsClient integration', () => {
   let storage: Storage & { store: Map<string, string> };
 
   beforeEach(() => {
+    vi.stubEnv('VITE_SUPABASE_URL', '');
+    vi.stubEnv('VITE_TTS_ENDPOINT', '');
     MockHtmlAudio.instances = [];
     MockHtmlAudio.shouldRejectPlay = false;
     spokenUtterances = [];

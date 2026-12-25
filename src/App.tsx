@@ -6,6 +6,8 @@ import {
 } from './accessibility/AccessibilityContext';
 import { AccessibilityDrawer } from './accessibility/AccessibilityDrawer';
 import { HemineglectAnchor } from './accessibility/HemineglectAnchor';
+import { AuthProvider, useAuth } from './auth/AuthContext';
+import { AuthIntroFlow } from './auth/AuthIntroFlow';
 import type { ProfileDto } from './bindings';
 import type { StudioModeId } from './camera/studioModes';
 import { loadClinicalStore, saveClinicalStore } from './clinical/clinicalLogic';
@@ -16,6 +18,8 @@ import type { ClinicalSubTab } from './studio/ClinicalRxView';
 import { OnboardingDialog } from './studio/OnboardingDialog';
 import { TodayHomeView } from './studio/TodayHomeView';
 import { VaultLockDialog } from './studio/VaultLockDialog';
+import { WelcomeFlow } from './studio/WelcomeFlow';
+import { triggerHaptic } from './utils/haptics';
 
 const LiveCameraStudio = lazy(() =>
   import('./camera/LiveCameraStudio').then((m) => ({ default: m.LiveCameraStudio })),
@@ -34,15 +38,15 @@ interface LaunchIntent {
   mode: StudioModeId;
   persona?: DemoPersona;
   routineId?: string;
-  launch: 'camera' | 'virtual' | 'paced_timer';
+  launch: 'camera' | 'virtual' | 'paced_timer' | 'preview';
   nonce: number;
 }
 
 const ALL_NAV: ReadonlyArray<{ id: WorkspaceId; label: string; shortLabel: string; hint: string }> = [
   { id: 'today', label: 'Today', shortLabel: 'Today', hint: 'Daily plan' },
   { id: 'live', label: 'Exercise', shortLabel: 'Exercise', hint: 'Live camera' },
-  { id: 'clinical', label: 'Progress', shortLabel: 'Progress', hint: 'Trends & Rx' },
-  { id: 'virtual', label: 'Practice Lab', shortLabel: 'Lab', hint: 'Virtual guide' },
+  { id: 'clinical', label: 'Progress', shortLabel: 'Progress', hint: 'Trends & care' },
+  { id: 'virtual', label: 'Practice', shortLabel: 'Practice', hint: 'Guided demos' },
 ];
 
 function NavIcon({ id }: { id: WorkspaceId }) {
@@ -138,21 +142,46 @@ function BrandMark() {
 
 function KinesisShell() {
   const { settings, setDrawerOpen } = useAccessibility();
+  const auth = useAuth();
   const [workspace, setWorkspace] = useState<WorkspaceId>('today');
   const [clinicalSubTab, setClinicalSubTab] = useState<ClinicalSubTab>('progress');
   const [launchIntent, setLaunchIntent] = useState<LaunchIntent | null>(null);
   const [wasm, setWasm] = useState<KinesisWasmModule | null>(null);
   const [wasmError, setWasmError] = useState<string | null>(null);
   const [storeRevision, setStoreRevision] = useState(0);
-  const [onboardingOpen, setOnboardingOpen] = useState(() => {
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [splashState, setSplashState] = useState<'visible' | 'leaving' | 'gone'>(() => {
     try {
-      return !loadClinicalStore().onboardingCompleted;
+      if (
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ) {
+        return 'gone';
+      }
+      if (settings.calmMotion) return 'gone';
+      return 'visible';
     } catch {
-      return false;
+      return 'gone';
     }
   });
   const [vaultProfiles, setVaultProfiles] = useState<ProfileDto[]>([]);
   const [vaultLocked, setVaultLocked] = useState(false);
+
+  useEffect(() => {
+    if (splashState === 'gone') return;
+    const leaveTimer =
+      splashState === 'visible'
+        ? window.setTimeout(() => setSplashState('leaving'), 380)
+        : null;
+    const doneTimer =
+      splashState === 'leaving'
+        ? window.setTimeout(() => setSplashState('gone'), 280)
+        : null;
+    return () => {
+      if (leaveTimer !== null) window.clearTimeout(leaveTimer);
+      if (doneTimer !== null) window.clearTimeout(doneTimer);
+    };
+  }, [splashState]);
 
   useEffect(() => {
     let active = true;
@@ -196,12 +225,50 @@ function KinesisShell() {
   useEffect(() => {
     const titles: Record<WorkspaceId, string> = {
       today: 'Today | KINESIS',
-      live: 'Exercise Studio | KINESIS',
-      clinical: 'Progress & Care | KINESIS',
-      virtual: 'Practice Lab | KINESIS',
+      live: 'Exercise | KINESIS',
+      clinical: 'Progress | KINESIS',
+      virtual: 'Practice | KINESIS',
     };
     document.title = titles[workspace];
   }, [workspace]);
+
+  const navigateWorkspace = useCallback((next: WorkspaceId, pushHistory = true) => {
+    setWorkspace((prev) => {
+      if (prev === next) return prev;
+      if (pushHistory && typeof window !== 'undefined') {
+        try {
+          window.history.pushState({ kinesisWorkspace: next }, '');
+        } catch {
+          // Ignore restricted history contexts.
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.history.replaceState({ kinesisWorkspace: 'today' }, '');
+    } catch {
+      // Ignore.
+    }
+    const onPopState = (e: PopStateEvent) => {
+      const target = (e.state as { kinesisWorkspace?: WorkspaceId } | null)?.kinesisWorkspace;
+      if (
+        target === 'today' ||
+        target === 'live' ||
+        target === 'clinical' ||
+        target === 'virtual'
+      ) {
+        setWorkspace(target);
+      } else {
+        setWorkspace('today');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const handleLaunchSession = useCallback(
     (opts: {
@@ -209,18 +276,23 @@ function KinesisShell() {
       mode: StudioModeId;
       persona?: DemoPersona;
       routineId?: string;
-      launch: 'camera' | 'virtual' | 'paced_timer';
+      launch: 'camera' | 'virtual' | 'paced_timer' | 'preview';
     }) => {
+      triggerHaptic('tap', { disabled: settings.calmMotion });
       setLaunchIntent({ ...opts, nonce: Date.now() });
-      setWorkspace('live');
+      navigateWorkspace('live');
     },
-    [],
+    [navigateWorkspace, settings.calmMotion],
   );
 
-  const handleOpenClinical = useCallback((subTab: ClinicalSubTab = 'progress') => {
-    setClinicalSubTab(subTab);
-    setWorkspace('clinical');
-  }, []);
+  const handleOpenClinical = useCallback(
+    (subTab: ClinicalSubTab = 'progress') => {
+      triggerHaptic('tap', { disabled: settings.calmMotion });
+      setClinicalSubTab(subTab);
+      navigateWorkspace('clinical');
+    },
+    [navigateWorkspace, settings.calmMotion],
+  );
 
   const anchorPad =
     settings.hemineglect === 'left'
@@ -229,8 +301,72 @@ function KinesisShell() {
         ? 'pr-6'
         : '';
 
+  const splashOverlay =
+    splashState !== 'gone' ? (
+      <div
+        data-leaving={splashState === 'leaving' ? 'true' : undefined}
+        aria-hidden="true"
+        className="splash-overlay fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
+      >
+        <div className="flex h-16 w-16 items-center justify-center rounded-[20px] bg-[var(--accent)] text-white shadow-sm">
+          <svg viewBox="0 0 24 24" className="h-9 w-9" fill="none">
+            <path d="M6.5 18.5V5.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            <path d="M6.5 12.2L16.2 6.2" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            <path d="M6.5 12.2L17.4 17.6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            <circle cx="6.5" cy="12.2" r="2.3" fill="#ffffff" />
+          </svg>
+        </div>
+        <div className="mt-4 text-sm font-extrabold tracking-[0.22em] text-[var(--ink-primary)]">
+          KINESIS
+        </div>
+      </div>
+    ) : null;
+
+  if (auth.status === 'loading') {
+    return (
+      <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
+        <div className="flex h-16 w-16 items-center justify-center rounded-[20px] bg-[var(--accent)] text-white shadow-sm">
+          <svg viewBox="0 0 24 24" className="h-9 w-9" fill="none" aria-hidden="true">
+            <path d="M6.5 18.5V5.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            <path d="M6.5 12.2L16.2 6.2" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            <path d="M6.5 12.2L17.4 17.6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            <circle cx="6.5" cy="12.2" r="2.3" fill="#ffffff" />
+          </svg>
+        </div>
+        <div className="mt-4 text-sm font-extrabold tracking-[0.22em] text-[var(--ink-primary)]">
+          KINESIS
+        </div>
+      </div>
+    );
+  }
+
+  if (auth.status === 'signed_out') {
+    return (
+      <>
+        {splashOverlay}
+        <AuthIntroFlow />
+      </>
+    );
+  }
+
+  if (auth.needsOnboarding) {
+    return (
+      <>
+        {splashOverlay}
+        <WelcomeFlow
+          initialDisplayName={auth.user?.displayName ?? ''}
+          onComplete={async (nextStore) => {
+            await auth.completeOnboarding(nextStore);
+            setStoreRevision((n) => n + 1);
+          }}
+        />
+      </>
+    );
+  }
+
   return (
     <div className={`flex min-h-screen flex-col bg-[var(--surface-canvas)] text-[var(--ink-primary)] lg:flex-row ${anchorPad}`}>
+      {splashOverlay}
       <a href="#main-content" className="skip-link">
         Skip to main content
       </a>
@@ -263,35 +399,6 @@ function KinesisShell() {
         }}
       />
 
-      {/* Mobile Compact Sticky Top Header (Logo unmistakably clear + Comfort pill) */}
-      <header className="mobile-top-header sticky top-0 z-30 flex items-center justify-between gap-3 px-4 pb-2.5 pt-[max(env(safe-area-inset-top,0px),10px)] lg:hidden">
-        <button
-          type="button"
-          onClick={() => setWorkspace('today')}
-          className="btn-tactile flex min-h-11 items-center gap-2.5 rounded-xl px-1 text-left"
-        >
-          <BrandMark />
-          <div>
-            <div className="text-[16px] leading-none font-extrabold tracking-[-0.03em] text-[var(--ink-primary)]">
-              KINESIS
-            </div>
-            <div className="mt-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
-              Movement Studio
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setDrawerOpen(true)}
-          aria-label="Open display and comfort settings"
-          className="btn-tactile inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-3.5 text-xs font-bold text-[var(--ink-primary)]"
-        >
-          <ThemeDot theme={settings.theme} />
-          <span>Display</span>
-        </button>
-      </header>
-
       {/* Single Responsive Navigation Shell:
           - Mobile (<1024px): Fixed native Bottom Tab Bar with 4 big thumb-friendly tabs
           - Desktop (>=1024px): Calm, airy Left Sidebar Rail */}
@@ -300,7 +407,7 @@ function KinesisShell() {
           {/* Desktop Brand Identity */}
           <button
             type="button"
-            onClick={() => setWorkspace('today')}
+            onClick={() => navigateWorkspace('today')}
             className="hidden items-center gap-3 rounded-xl px-1.5 py-1 text-left transition hover:opacity-90 lg:flex"
           >
             <BrandMark />
@@ -328,7 +435,10 @@ function KinesisShell() {
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   aria-label={item.label}
-                  onClick={() => setWorkspace(item.id)}
+                  onClick={() => {
+                    triggerHaptic('tap', { disabled: settings.calmMotion });
+                    navigateWorkspace(item.id);
+                  }}
                   className={`btn-tactile flex min-h-14 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-1.5 text-center transition lg:min-h-11 lg:w-full lg:flex-row lg:justify-start lg:gap-3 lg:rounded-xl lg:px-3 lg:py-2 lg:text-left ${
                     isLab
                       ? 'lg:mt-4 lg:border-t lg:border-[var(--border-hairline)] lg:pt-4 lg:rounded-t-none'
@@ -342,12 +452,6 @@ function KinesisShell() {
                   <NavIcon id={item.id} />
                   <span className="text-[11px] leading-none lg:hidden">{item.shortLabel}</span>
                   <span className="hidden truncate text-[13.5px] lg:inline">{item.label}</span>
-                  {active && (
-                    <span
-                      aria-hidden="true"
-                      className="ml-auto hidden h-1.5 w-1.5 rounded-full bg-[var(--accent-bright)] lg:block"
-                    />
-                  )}
                 </button>
               );
             })}
@@ -359,7 +463,31 @@ function KinesisShell() {
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className="btn-tactile flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 text-xs font-semibold text-[var(--ink-primary)] hover:border-[var(--border-strong)]"
+            className="btn-tactile flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-2.5 text-left text-xs font-semibold text-[var(--ink-primary)] hover:border-[var(--border-strong)]"
+          >
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[11px] font-extrabold text-white">
+              {(auth.user?.displayName?.trim()[0] ?? 'K').toUpperCase()}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-bold text-[var(--ink-primary)]">
+                {auth.user?.displayName || 'Account'}
+              </span>
+              <span className="block truncate text-[10.5px] font-medium text-[var(--ink-muted)]">
+                {auth.syncStatus === 'syncing'
+                  ? 'Syncing…'
+                  : auth.syncStatus === 'offline'
+                    ? 'Offline · queued'
+                    : auth.syncStatus === 'synced'
+                      ? 'Synced'
+                      : 'Account'}
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="btn-tactile flex min-h-10 w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 text-xs font-semibold text-[var(--ink-primary)] hover:border-[var(--border-strong)]"
           >
             <span className="flex items-center gap-2 truncate">
               <ThemeDot theme={settings.theme} />
@@ -399,16 +527,47 @@ function KinesisShell() {
         <main
           id="main-content"
           key={workspace}
-          className={`view-enter mx-auto w-full flex-1 px-4 pb-24 pt-4 sm:px-7 sm:py-6 lg:pb-6 ${
+          className={`view-enter mx-auto w-full flex-1 px-4 pb-24 pt-[max(env(safe-area-inset-top,0px),14px)] sm:px-7 sm:pb-24 lg:py-6 ${
             workspace === 'live' ? 'max-w-[1440px]' : 'max-w-[1120px]'
           }`}
         >
+          {workspace === 'today' && (
+            <div className="mb-4 flex items-center justify-between gap-3 lg:hidden">
+              <div className="flex items-center gap-2.5">
+                <BrandMark />
+                <div className="text-[17px] leading-none font-extrabold tracking-[-0.03em] text-[var(--ink-primary)]">
+                  KINESIS
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(true)}
+                aria-label="Open display and comfort settings"
+                className="btn-tactile flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-card)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]"
+              >
+                <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" aria-hidden="true">
+                  <path
+                    d="M10 12.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2Z"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                  />
+                  <path
+                    d="M16.2 10a6.2 6.2 0 0 0-.1-1l1.5-1.2-1.4-2.4-1.8.6a6 6 0 0 0-1.7-1L12.3 3H9.7l-.4 2a6 6 0 0 0-1.7 1l-1.8-.6-1.4 2.4L5.9 9a6.2 6.2 0 0 0 0 2l-1.5 1.2 1.4 2.4 1.8-.6a6 6 0 0 0 1.7 1l.4 2h2.6l.4-2a6 6 0 0 0 1.7-1l1.8.6 1.4-2.4-1.5-1.2a6.2 6.2 0 0 0 .1-1Z"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            </div>
+          )}
+
           {workspace === 'today' ? (
             <TodayHomeView
               onLaunchSession={handleLaunchSession}
               onOpenClinical={handleOpenClinical}
               onOpenOnboarding={() => setOnboardingOpen(true)}
-              storeRevision={storeRevision}
+              storeRevision={storeRevision + auth.storeRevision}
             />
           ) : (
             <Suspense
@@ -431,12 +590,14 @@ function KinesisShell() {
                   initialRoutineId={launchIntent?.routineId}
                   autoLaunch={launchIntent?.launch ?? null}
                   onAutoLaunchHandled={() => setLaunchIntent(null)}
+                  onOpenGlobalSettings={() => setDrawerOpen(true)}
                 />
               ) : workspace === 'clinical' ? (
                 <ClinicalRxView
                   initialSubTab={clinicalSubTab}
                   onOpenOnboarding={() => setOnboardingOpen(true)}
                   onOpenVaultLock={() => setVaultLocked(true)}
+                  onOpenSettings={() => setDrawerOpen(true)}
                 />
               ) : (
                 <VirtualPatientStudio
@@ -445,6 +606,7 @@ function KinesisShell() {
                   onLaunchPersona={({ persona, mode, protocolId }) =>
                     handleLaunchSession({ persona, mode, protocolId, launch: 'virtual' })
                   }
+                  onOpenSettings={() => setDrawerOpen(true)}
                 />
               )}
             </Suspense>
@@ -462,7 +624,9 @@ function KinesisShell() {
 export function App() {
   return (
     <AccessibilityProvider>
-      <KinesisShell />
+      <AuthProvider>
+        <KinesisShell />
+      </AuthProvider>
     </AccessibilityProvider>
   );
 }

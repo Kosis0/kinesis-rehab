@@ -413,6 +413,7 @@ export interface AdherenceMetrics {
 }
 
 const CLINICAL_STORE_KEY = 'kinesis-clinical-store-v4';
+export const CLINICAL_STORE_CHANGED_EVENT = 'kinesis-clinical-store-changed';
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -540,21 +541,21 @@ function buildSeedStore(): ClinicalStoreState {
         kind: 'PSFS',
         dateIso: isoDay(-14),
         score: 4.5,
-        summary: 'Baseline · 2 activities',
+        summary: 'Starting check-in',
       },
       {
         id: 'prom-psfs-1',
         kind: 'PSFS',
         dateIso: isoDay(-1),
         score: 7.0,
-        summary: 'Latest · +2.5 pts (MCID met)',
+        summary: 'Daily tasks feel much easier',
       },
       {
         id: 'prom-qd-0',
         kind: 'QuickDASH',
         dateIso: isoDay(-14),
         score: 43.2,
-        summary: 'Baseline · 11/11 items',
+        summary: 'Starting arm & shoulder check-in',
       },
     ],
     rhythm: [
@@ -1025,8 +1026,18 @@ export function saveClinicalStore(state: ClinicalStoreState): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(CLINICAL_STORE_KEY, JSON.stringify(state));
+    window.dispatchEvent(new CustomEvent<ClinicalStoreState>(CLINICAL_STORE_CHANGED_EVENT, { detail: state }));
   } catch {
     // Ignore storage quota / privacy restriction
+  }
+}
+
+export function clearClinicalStore(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(CLINICAL_STORE_KEY);
+  } catch {
+    // Ignore storage restriction
   }
 }
 
