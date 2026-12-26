@@ -8,6 +8,7 @@
  *   node scripts/fetch-models.mjs --phase 3 --download
  *   node scripts/fetch-models.mjs --phase 3 --download --pin [--include-optional]
  */
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
@@ -43,6 +44,15 @@ function sha256File(filePath) {
     stream.on('end', () => res(hash.digest('hex')));
     stream.on('error', rej);
   });
+}
+
+function ensureExtracted(dest, filename) {
+  if (!filename.endsWith('.tar.bz2')) return;
+  const extractedDir = join(modelsDir, filename.slice(0, -'.tar.bz2'.length));
+  if (force || !existsSync(extractedDir)) {
+    execFileSync('tar', ['-xjf', dest, '-C', modelsDir], { stdio: 'inherit' });
+    console.log(`[EXTRACTED] ${filename}`);
+  }
 }
 
 async function main() {
@@ -104,6 +114,7 @@ async function main() {
       const existing = await sha256File(dest);
       if (existing === model.sha256.toLowerCase()) {
         console.log(`[CACHED] ${model.id}: ${existing}`);
+        ensureExtracted(dest, model.filename);
         continue;
       }
       console.warn(`[STALE] ${model.id}: checksum mismatch on disk, re-downloading...`);
@@ -136,6 +147,7 @@ async function main() {
       } else {
         console.log(`[VERIFIED] ${model.id}: ${digest}`);
       }
+      ensureExtracted(dest, model.filename);
     } catch (err) {
       await unlink(tmpDest).catch(() => {});
       throw err;

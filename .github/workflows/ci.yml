@@ -65,7 +65,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Verify generated TypeScript IPC bindings are up to date
-        run: git diff --exit-code src/bindings.ts
+        run: git diff --ignore-cr-at-eol --exit-code src/bindings.ts
 
       - name: Build WASM targets
         run: |
