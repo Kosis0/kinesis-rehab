@@ -79,7 +79,21 @@ export function ExerciseAnimator({
   const lastPhaseRef = useRef<PreviewPhase | null>(null);
   const elapsedRef = useRef(0);
   const theme = useDocumentAnimationTheme();
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  );
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => setPrefersReducedMotion(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const effectiveCalm = calmMotion || prefersReducedMotion;
   const holdS = Math.max(0.3, holdMs / 1000);
   const isControlled = forcedPhase !== undefined && forcedProgress !== undefined;
 
@@ -117,7 +131,28 @@ export function ExerciseAnimator({
     }
   };
 
-  // Observe container size for crisp HiDPI rendering
+  const syncStaticOrCurrentRef = useRef<() => void>(() => {});
+  syncStaticOrCurrentRef.current = () => {
+    if (isControlled) {
+      const fp = Math.max(0, Math.min(1, forcedProgress ?? 0));
+      const frac =
+        forcedPhase === 'ascending'
+          ? minJerk(fp)
+          : forcedPhase === 'holding'
+            ? 1
+            : forcedPhase === 'descending'
+              ? 1 - minJerk(fp)
+              : 0;
+      paintFrame.current(frac, forcedPhase!, 0, fp);
+    } else if (paused || effectiveCalm) {
+      paintFrame.current(0.76, 'holding', 0, 0.76);
+    } else {
+      const sample = sampleAnimationCycle(elapsedRef.current, concentricS, holdS, eccentricS);
+      paintFrame.current(sample.frac, sample.phase, sample.cycleIndex, sample.phaseProgress);
+    }
+  };
+
+  // Observe container size for crisp HiDPI rendering (stable observer — no churn per prop change)
   useEffect(() => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
@@ -135,30 +170,14 @@ export function ExerciseAnimator({
         canvas.width = targetW;
         canvas.height = targetH;
       }
-      if (isControlled) {
-        const fp = Math.max(0, Math.min(1, forcedProgress ?? 0));
-        const frac =
-          forcedPhase === 'ascending'
-            ? minJerk(fp)
-            : forcedPhase === 'holding'
-              ? 1
-              : forcedPhase === 'descending'
-                ? 1 - minJerk(fp)
-                : 0;
-        paintFrame.current(frac, forcedPhase!, 0, fp);
-      } else if (paused || calmMotion) {
-        paintFrame.current(0.76, 'holding', 0, 0.76);
-      } else {
-        const sample = sampleAnimationCycle(elapsedRef.current, concentricS, holdS, eccentricS);
-        paintFrame.current(sample.frac, sample.phase, sample.cycleIndex, sample.phaseProgress);
-      }
+      syncStaticOrCurrentRef.current();
     };
 
     syncSize();
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncSize) : null;
     ro?.observe(container);
     return () => ro?.disconnect();
-  }, [calmMotion, concentricS, eccentricS, forcedPhase, forcedProgress, holdS, isControlled, motionKind, paused, theme]);
+  }, []);
 
   // Pause animation automatically when scrolled offscreen
   useEffect(() => {
@@ -189,10 +208,10 @@ export function ExerciseAnimator({
     paintFrame.current(frac, forcedPhase!, 0, fp);
   }, [forcedPhase, forcedProgress, isControlled, motionKind, theme]);
 
-  // Self-running rAF animation loop (zero React setState inside loop!)
+  // Self-running rAF animation loop (pauses when offscreen, tab hidden, paused, or calmMotion)
   useEffect(() => {
     if (isControlled) return;
-    if (paused || calmMotion) {
+    if (paused || effectiveCalm) {
       paintFrame.current(0.76, 'holding', 0, 0.76);
       return;
     }
@@ -200,19 +219,42 @@ export function ExerciseAnimator({
     let rafId = 0;
     let lastMs = performance.now();
 
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
     const tick = (nowMs: number) => {
+      rafId = 0;
+      if (document.hidden || !visibleRef.current) return;
       const dtS = Math.min(0.1, Math.max(0, (nowMs - lastMs) / 1000));
       lastMs = nowMs;
-      if (visibleRef.current) {
-        elapsedRef.current += dtS;
-        const sample = sampleAnimationCycle(elapsedRef.current, concentricS, holdS, eccentricS);
-        paintFrame.current(sample.frac, sample.phase, sample.cycleIndex, sample.phaseProgress);
-      }
+      elapsedRef.current += dtS;
+      const sample = sampleAnimationCycle(elapsedRef.current, concentricS, holdS, eccentricS);
+      paintFrame.current(sample.frac, sample.phase, sample.cycleIndex, sample.phaseProgress);
       rafId = requestAnimationFrame(tick);
     };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [calmMotion, concentricS, eccentricS, holdS, isControlled, motionKind, paused, theme]);
+
+    const startLoop = () => {
+      if (rafId === 0 && !document.hidden && visibleRef.current) {
+        lastMs = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) stopLoop();
+      else startLoop();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    startLoop();
+    return () => {
+      stopLoop();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [effectiveCalm, concentricS, eccentricS, holdS, isControlled, motionKind, paused, theme]);
 
   return (
     <div ref={containerRef} className={`relative h-full w-full ${className}`}>

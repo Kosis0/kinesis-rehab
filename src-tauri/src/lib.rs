@@ -10,22 +10,23 @@ use kinesis_speech::{
 };
 #[cfg(not(target_os = "android"))]
 use kinesis_vault::OsKeyringStore;
-use kinesis_vault::{Argon2Config, KeyStore, PatientVault};
+use kinesis_vault::{Argon2Config, KeyStore, PatientVault, VaultError};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_specta::{collect_commands, Builder};
 
 use crate::commands::{
     adapt_silbernagel_dose, authenticate_pin, change_pin, clinician_key_fingerprint,
-    create_profile, delete_profile, enroll_biometric_template, export_encrypted_backup_b64,
-    export_profile_json, generate_fhir_bundle, generate_soap_report_html, get_progression_summary,
-    get_protocol_json, import_prescription, list_audit_log, list_builtin_protocols,
-    list_prescriptions, list_profiles, list_sessions, list_trusted_clinicians,
-    match_biometric_template, purge_expired_biometrics, record_prom, record_session,
-    revoke_clinician_key, revoke_prescription, rotate_vault_dek, speech_cancel_speech,
-    speech_list_devices, speech_set_muted, speech_simulate_command, speech_speak_cue, speech_start,
-    speech_status, speech_stop, speech_verify_models, to_speech_status_dto,
-    to_voice_command_event_dto, trust_clinician_key, vault_status, verify_audit_chain,
-    wipe_biometric_template, AppState,
+    create_profile, cryptographic_shred, delete_profile, enroll_biometric_template,
+    export_encrypted_backup_b64, export_profile_json, generate_fhir_bundle,
+    generate_soap_report_html, get_progression_summary, get_protocol_json, import_prescription,
+    list_audit_log, list_builtin_protocols, list_prescriptions, list_profiles, list_proms,
+    list_sessions, list_trusted_clinicians, lock_vault, match_biometric_template,
+    purge_expired_biometrics, record_prom, record_session, recover_from_backup,
+    revoke_clinician_key, revoke_prescription, rotate_vault_dek, select_unprotected_profile,
+    speech_cancel_speech, speech_list_devices, speech_set_muted, speech_simulate_command,
+    speech_speak_cue, speech_start, speech_status, speech_stop, speech_verify_models,
+    to_speech_status_dto, to_voice_command_event_dto, trust_clinician_key, utc_now_iso,
+    vault_status, verify_audit_chain, wipe_biometric_template, AppState, VaultSessionState,
 };
 
 const VAULT_FILE: &str = "kinesis.kvault";
@@ -70,6 +71,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         vault_status,
         create_profile,
         list_profiles,
+        select_unprotected_profile,
+        lock_vault,
         authenticate_pin,
         change_pin,
         delete_profile,
@@ -80,6 +83,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         record_session,
         list_sessions,
         record_prom,
+        list_proms,
         import_prescription,
         list_prescriptions,
         revoke_prescription,
@@ -92,6 +96,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         export_profile_json,
         export_encrypted_backup_b64,
         rotate_vault_dek,
+        recover_from_backup,
+        cryptographic_shred,
         get_progression_summary,
         generate_fhir_bundle,
         generate_soap_report_html,
@@ -114,14 +120,6 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
 pub fn run() {
     let builder = specta_builder();
 
-    #[cfg(all(debug_assertions, desktop))]
-    builder
-        .export(
-            specta_typescript::Typescript::default(),
-            "../src/bindings.ts",
-        )
-        .expect("failed to export TypeScript IPC bindings");
-
     let tauri_builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
     let tauri_builder = tauri_builder.plugin(android_keystore::init());
@@ -138,13 +136,37 @@ pub fn run() {
                 ));
             #[cfg(not(target_os = "android"))]
             let keystore: Arc<dyn KeyStore> = Arc::new(OsKeyringStore);
-            let vault = PatientVault::open(
-                vault_path,
+            let vault = match PatientVault::open(
+                vault_path.clone(),
                 keystore.as_ref(),
                 VAULT_KEY_ACCOUNT,
                 Argon2Config::default(),
-            )
-            .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+            ) {
+                Ok(v) => v,
+                Err(open_err) => {
+                    let recoverable = matches!(
+                        open_err,
+                        VaultError::InvalidEnvelope
+                            | VaultError::Io(_)
+                            | VaultError::AuditChainBroken { .. }
+                            | VaultError::AuditTruncated
+                    );
+                    if !recoverable {
+                        return Err(Box::new(open_err) as Box<dyn std::error::Error>);
+                    }
+                    eprintln!(
+                        "[kinesis-vault] primary vault open failed ({open_err}); attempting backup recovery"
+                    );
+                    PatientVault::recover_from_backup(
+                        vault_path.clone(),
+                        keystore.as_ref(),
+                        VAULT_KEY_ACCOUNT,
+                        Argon2Config::default(),
+                        &utc_now_iso(),
+                    )
+                    .map_err(|_| Box::new(open_err) as Box<dyn std::error::Error>)?
+                }
+            };
             let models_dir = resolve_models_dir(app);
             let observer = Arc::new(TauriSpeechObserver {
                 app: app.handle().clone(),
@@ -155,7 +177,9 @@ pub fn run() {
             };
             let speech = SpeechController::new(speech_config, observer);
             app.manage(AppState {
-                vault: Mutex::new(vault),
+                vault: Arc::new(Mutex::new(Some(vault))),
+                session: Arc::new(Mutex::new(VaultSessionState::default())),
+                vault_path,
                 keystore,
                 speech: Arc::new(Mutex::new(speech)),
             });
@@ -180,6 +204,11 @@ mod tests {
         let content = std::fs::read_to_string(out_path).expect("bindings.ts readable");
         assert!(!content.is_empty());
         assert!(content.contains("vaultStatus"));
+        assert!(content.contains("selectUnprotectedProfile"));
+        assert!(content.contains("lockVault"));
+        assert!(content.contains("listProms"));
+        assert!(content.contains("recoverFromBackup"));
+        assert!(content.contains("cryptographicShred"));
         assert!(content.contains("changePin"));
         assert!(content.contains("trustClinicianKey"));
         assert!(content.contains("getProgressionSummary"));

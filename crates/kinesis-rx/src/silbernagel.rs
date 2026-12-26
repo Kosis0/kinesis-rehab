@@ -83,15 +83,16 @@ pub fn adapt_prescription_v2(
         next.consecutive_flares = current.consecutive_flares.saturating_add(1);
         next.consecutive_green = 0;
         let deloaded_reps = ((current.reps_per_set as f64) * 0.75).floor() as u32;
-        next.reps_per_set = deloaded_reps.max(3).min(current.reps_per_set.max(3));
+        next.reps_per_set = deloaded_reps.max(1).min(current.reps_per_set.max(1));
         next.sets = current.sets.max(1);
         next.rest_between_sets_s = (current.rest_between_sets_s + 30).min(180);
+        let rom_floor = (current.target_rom_deg * 0.85).max(15.0);
         let safe_ref = if sym.avg_rom_deg.is_finite() && sym.avg_rom_deg > 0.0 {
             sym.avg_rom_deg.min(current.target_rom_deg)
         } else {
             current.target_rom_deg
         };
-        next.target_rom_deg = (safe_ref * 0.9).min(ceiling).max(0.0);
+        next.target_rom_deg = (safe_ref * 0.9).max(rom_floor).min(ceiling).max(0.0);
 
         let notify = pain >= 8 || next.consecutive_flares >= 2 || sym.resting_pain_trend_rising;
         let rationale = if sym.resting_pain_trend_rising {
@@ -115,7 +116,7 @@ pub fn adapt_prescription_v2(
     }
 
     if pain >= 3 {
-        next.consecutive_flares = 0;
+        // Preserve consecutive_flares across Amber so Red -> Amber -> Red still alerts clinician.
         next.consecutive_green = 0;
         next.target_rom_deg = current.target_rom_deg.min(ceiling).max(0.0);
         next.rest_between_sets_s = (current.rest_between_sets_s + 15).min(180);
@@ -133,21 +134,30 @@ pub fn adapt_prescription_v2(
     // Green zone (`0..=2`, no flare, stable resting trend): gradual progression capped <= 10%.
     next.consecutive_flares = 0;
     next.consecutive_green = current.consecutive_green.saturating_add(1);
-    let rom_step =
-        if sym.avg_rom_deg.is_finite() && sym.avg_rom_deg >= current.target_rom_deg * 0.92 {
-            3.0
-        } else {
-            1.5
-        };
-    next.target_rom_deg = (current.target_rom_deg + rom_step).min(ceiling).max(0.0);
+    let achieved_enough_rom =
+        !sym.avg_rom_deg.is_finite() || sym.avg_rom_deg >= current.target_rom_deg * 0.75;
+    if achieved_enough_rom {
+        let rom_step =
+            if sym.avg_rom_deg.is_finite() && sym.avg_rom_deg >= current.target_rom_deg * 0.92 {
+                3.0
+            } else {
+                1.5
+            };
+        next.target_rom_deg = (current.target_rom_deg + rom_step).min(ceiling).max(0.0);
 
-    let max_rep_delta = ((current.reps_per_set as f64) * 0.10).floor() as u32;
-    if max_rep_delta > 0 && current.reps_per_set < 20 {
-        next.reps_per_set = current.reps_per_set + max_rep_delta;
-    } else if current.reps_per_set < 10 && next.consecutive_green >= 2 {
-        // Prevent 5–9 rep patients from getting stuck at `floor(0.10 * reps) == 0`.
-        next.reps_per_set = current.reps_per_set + 1;
-        next.consecutive_green = 0;
+        let max_rep_delta = ((current.reps_per_set as f64) * 0.10).floor() as u32;
+        if max_rep_delta > 0 && current.reps_per_set < 20 {
+            next.reps_per_set = current.reps_per_set + max_rep_delta;
+        } else if current.reps_per_set < 10 && next.consecutive_green >= 2 {
+            // Prevent 5–9 rep patients from getting stuck at `floor(0.10 * reps) == 0`.
+            next.reps_per_set = current.reps_per_set + 1;
+            next.consecutive_green = 0;
+        }
+    } else {
+        next.target_rom_deg = current.target_rom_deg.min(ceiling).max(0.0);
+    }
+    if current.rest_between_sets_s > 45 && next.consecutive_green >= 1 {
+        next.rest_between_sets_s = current.rest_between_sets_s.saturating_sub(15).max(45);
     }
 
     DoseDecision {

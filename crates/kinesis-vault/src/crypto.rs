@@ -128,9 +128,28 @@ pub fn hash_pin(pin: &str, cfg: Argon2Config) -> Result<String, VaultError> {
 }
 
 /// Verifies a plaintext PIN against a stored PHC Argon2id hash string.
+/// Validates parsed `m`, `t`, `p` bounds first so crafted backups cannot trigger OOM DoS.
 pub fn verify_pin(pin: &str, phc_hash: &str) -> Result<bool, VaultError> {
     let parsed = PasswordHash::new(phc_hash)
         .map_err(|e| VaultError::KeyStore(format!("corrupt PIN hash: {e}")))?;
+    let m = parsed
+        .params
+        .get_decimal("m")
+        .unwrap_or(Argon2Config::default().m_cost_kib);
+    let t = parsed
+        .params
+        .get_decimal("t")
+        .unwrap_or(Argon2Config::default().t_cost);
+    let p = parsed
+        .params
+        .get_decimal("p")
+        .unwrap_or(Argon2Config::default().p_cost);
+    Argon2Config {
+        m_cost_kib: m,
+        t_cost: t,
+        p_cost: p,
+    }
+    .validate_bounds()?;
     Ok(Argon2::default()
         .verify_password(pin.as_bytes(), &parsed)
         .is_ok())

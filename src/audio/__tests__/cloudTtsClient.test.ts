@@ -228,7 +228,7 @@ describe('CloudTtsSettings persistence', () => {
       engineMode: 'local_os',
       voiceId: 'en-US-Chirp3-HD-Orus',
       speakingRate: 1.15,
-      endpointUrl: 'https://example.supabase.co/functions/v1/tts-synthesize',
+      endpointUrl: '/api/tts',
     });
 
     expect(storage.setItem).toHaveBeenCalledWith(CLOUD_TTS_STORAGE_KEY, expect.any(String));
@@ -236,8 +236,20 @@ describe('CloudTtsSettings persistence', () => {
       engineMode: 'local_os',
       voiceId: 'en-US-Chirp3-HD-Orus',
       speakingRate: 1.15,
-      endpointUrl: 'https://example.supabase.co/functions/v1/tts-synthesize',
+      endpointUrl: '/api/tts',
     });
+
+    // Rejects untrusted external endpointUrl from localStorage
+    storage.store.set(
+      CLOUD_TTS_STORAGE_KEY,
+      JSON.stringify({
+        engineMode: 'cloud_neural',
+        voiceId: 'en-US-Chirp3-HD-Orus',
+        speakingRate: 1.0,
+        endpointUrl: 'https://evil.example.com/functions/v1/steal',
+      }),
+    );
+    expect(loadCloudTtsSettings().endpointUrl).toBe('/api/tts');
 
     // Clamps out-of-range rate & falls back on invalid voice/mode
     storage.store.set(
@@ -572,6 +584,15 @@ describe('CloudTtsClient', () => {
     expect(fetch503).toHaveBeenCalledTimes(1);
     client503.dispose();
 
+    // 401 and 429 also latch backoff instead of hammering the endpoint
+    const fetch401 = vi.fn(async () => makeErrorResponse(401, { error: 'UNAUTHORIZED' }));
+    setGlobal('fetch', fetch401);
+    const client401 = new CloudTtsClient({ engineMode: 'cloud_neural' });
+    expect(await client401.speak('Start')).toBe(false);
+    expect(await client401.speak('Next')).toBe(false);
+    expect(fetch401).toHaveBeenCalledTimes(1);
+    client401.dispose();
+
     // Network rejection (offline)
     const client = new CloudTtsClient({ engineMode: 'cloud_neural' });
     setGlobal('fetch', vi.fn(async () => {
@@ -757,7 +778,7 @@ describe('SpeechBridge + CloudTtsClient integration', () => {
     bridge.dispose();
   });
 
-  it('preempts an in-flight cloud fetch on safety_pause without letting the stale cue fall back', async () => {
+  it('preempts an in-flight cloud fetch on safety_pause and uses instant local fallback when uncached', async () => {
     let firstFetchReject!: (err: unknown) => void;
     let callCount = 0;
 
@@ -779,7 +800,7 @@ describe('SpeechBridge + CloudTtsClient integration', () => {
     bridge.updateCloudTtsSettings({ engineMode: 'cloud_neural' });
     const pendingInfo = bridge.speakCue({ code: 'info1', text: 'Keep going', priority: 'info' });
 
-    // Safety pause arrives while first fetch is still in flight
+    // Uncached safety_pause preempts the in-flight cloud fetch and plays immediately via local OS TTS
     await bridge.speakCue({
       code: 'safety',
       text: 'Pause right away',
@@ -788,11 +809,36 @@ describe('SpeechBridge + CloudTtsClient integration', () => {
     });
     await pendingInfo;
 
-    // Stale info cue must NOT fall back to local OS speech; safety cue plays via cloud
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(synth.speak).toHaveBeenCalledTimes(1);
+    expect(spokenUtterances[0]?.text).toBe('Pause right away');
+    expect(bridge.getStatus().speaking).toBe(true);
+    expect(typeof firstFetchReject).toBe('function');
+
+    bridge.dispose();
+  });
+
+  it('plays a memory-cached safety_pause cue immediately via cloud MP3 without fetching', async () => {
+    const fetchMock = vi.fn(async () => makeAudioResponse(makeMp3Buffer(77)));
+    setGlobal('fetch', fetchMock);
+
+    const bridge = new SpeechBridge();
+    bridge.updateCloudTtsSettings({ engineMode: 'cloud_neural' });
+    await bridge.prewarmPhrases(['Pause right away']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await bridge.speakCue({
+      code: 'safety',
+      text: 'Pause right away',
+      priority: 'safety_pause',
+      interrupt: true,
+    });
+
+    // Zero additional network requests; played directly from memory cache
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(synth.speak).not.toHaveBeenCalled();
     expect(MockHtmlAudio.instances).toHaveLength(1);
     expect(bridge.getStatus().speaking).toBe(true);
-    expect(typeof firstFetchReject).toBe('function');
 
     bridge.dispose();
   });

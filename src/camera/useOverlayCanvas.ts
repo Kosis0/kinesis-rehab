@@ -105,10 +105,11 @@ export function useOverlayCanvas(params: UseOverlayCanvasParams): void {
     const ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
     if (!ctx) return;
 
-    const isMobileCanvas =
+    const getIsMobileCanvas = () =>
       typeof window !== 'undefined' &&
       (window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 1024);
 
+    let isMobileCanvas = getIsMobileCanvas();
     let rafId = 0;
     let pausedPainted = false;
     let lastOverlayPaintMs = 0;
@@ -276,6 +277,7 @@ export function useOverlayCanvas(params: UseOverlayCanvasParams): void {
 
     const syncSize = () => {
       const rect = stage.getBoundingClientRect();
+      isMobileCanvas = getIsMobileCanvas();
       // Cap DPR to 1.0 on high-density mobile screens (saves 2.25×-9× Canvas2D fill rate)
       const dpr = isMobileCanvas ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       const w = Math.max(1, Math.round(rect.width));

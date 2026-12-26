@@ -176,9 +176,14 @@ mod native {
             let devices = host
                 .input_devices()
                 .map_err(|e| SpeechError::AudioStream(e.to_string()))?;
-            for device in devices {
-                let id_matches =
-                    device.id().map(|id| id.to_string()).ok().as_deref() == Some(target);
+            for (idx, device) in devices.enumerate() {
+                let id_matches = device
+                    .id()
+                    .map(|id| id.to_string())
+                    .ok()
+                    .as_deref()
+                    .unwrap_or(&format!("input-{idx}"))
+                    == target;
                 let name_matches = device.to_string() == target;
                 if id_matches || name_matches {
                     return Ok(device);

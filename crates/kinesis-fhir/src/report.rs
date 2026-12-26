@@ -150,7 +150,7 @@ pub fn render_soap_html_report(input: &ClinicalReportInput) -> String {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';" />
 <title>KINESIS Clinical Summary — {alias}</title>
 <style>
   @page {{ size: letter; margin: 14mm; }}
@@ -421,10 +421,21 @@ fn build_svg_rom_chart(
     let trend_line = if sorted.len() >= 2 {
         prog.map(|p| {
             let slope_per_day = sanitize_f64(p.rom_slope_deg_per_week) / 7.0;
-            let y0 = baseline;
-            let y1 = baseline + slope_per_day * (max_day - min_day);
+            let mut intercepts: Vec<f64> = sorted
+                .iter()
+                .map(|s| sanitize_f64(s.mean_rom_deg) - slope_per_day * sanitize_f64(s.day_index))
+                .collect();
+            intercepts.sort_by(|a, b| a.total_cmp(b));
+            let mid = intercepts.len() / 2;
+            let intercept = if intercepts.len() % 2 == 1 {
+                intercepts[mid]
+            } else {
+                0.5 * (intercepts[mid - 1] + intercepts[mid])
+            };
+            let y0 = intercept + slope_per_day * min_day;
+            let y1 = intercept + slope_per_day * max_day;
             format!(
-                r##"<line x1="{x0:.1}" y1="{py0:.1}" x2="{x1:.1}" y2="{py1:.1}" stroke="#d97706" stroke-width="1.6" stroke-dasharray="5,4" />"##,
+                r##"<line x1="{x0:.1}" y1="{py0:.1}" x2="{x1:.1}" y2="{py1:.1}" clip-path="url(#rom-plot-clip)" stroke="#d97706" stroke-width="1.6" stroke-dasharray="5,4" />"##,
                 x0 = map_x(min_day),
                 py0 = map_y(y0),
                 x1 = map_x(max_day),
@@ -447,6 +458,7 @@ fn build_svg_rom_chart(
 
     format!(
         r##"<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="ROM progression chart with MDC95 band">
+  <defs><clipPath id="rom-plot-clip"><rect x="{pad_l}" y="{pad_t}" width="{plot_w}" height="{plot_h}" /></clipPath></defs>
   <rect x="{pad_l}" y="{band_top:.1}" width="{plot_w}" height="{band_h:.1}" fill="#ccfbf1" opacity="0.55" />
   {grid}
   <line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{y_end}" stroke="#a8a29e" stroke-width="1" />

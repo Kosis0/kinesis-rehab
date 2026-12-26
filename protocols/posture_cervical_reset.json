@@ -7,7 +7,7 @@
   "modality": "full_body",
   "required_plane": "sagittal",
   "coding": {
-    "loinc": "41319-5",
+    "loinc": "41359-1",
     "snomed_body_site": "45048000",
     "ucum_unit": "deg"
   },
@@ -20,15 +20,16 @@
     "proximal": "left_shoulder",
     "vertex": "left_ear",
     "distal": "nose",
-    "projection": "sagittal_zy"
+    "projection": "sagittal_zy",
+    "angle_mode": "craniovertebral"
   },
   "bilateral": false,
   "fsm": {
-    "rest_max_deg": 20,
-    "entry_deg": 28,
-    "target_deg": 50,
+    "rest_max_deg": 46,
+    "entry_deg": 50,
+    "target_deg": 58,
     "hold_ms": 2500,
-    "exit_deg": 24,
+    "exit_deg": 48,
     "min_rep_ms": 1500,
     "target_concentric_s": 1.5,
     "target_eccentric_s": 1.8

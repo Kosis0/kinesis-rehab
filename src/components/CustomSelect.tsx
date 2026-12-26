@@ -55,6 +55,40 @@ function useIsCompactViewport(): boolean {
   return compact;
 }
 
+export function moveActiveOptionIndex(
+  options: readonly CustomSelectOption[],
+  currentIndex: number,
+  delta: number,
+): number {
+  if (options.length === 0) return 0;
+  let next = currentIndex;
+  for (let i = 0; i < options.length; i += 1) {
+    next = (next + delta + options.length) % options.length;
+    if (!options[next]?.disabled) {
+      return next;
+    }
+  }
+  return currentIndex;
+}
+
+export function findTypeaheadOptionIndex(
+  options: readonly CustomSelectOption[],
+  currentIndex: number,
+  query: string,
+): number {
+  const needle = query.trim().toLowerCase();
+  if (!needle || options.length === 0) return -1;
+  const start = needle.length === 1 ? (currentIndex + 1) % options.length : 0;
+  for (let offset = 0; offset < options.length; offset += 1) {
+    const idx = (start + offset) % options.length;
+    const opt = options[idx];
+    if (opt && !opt.disabled && opt.label.toLowerCase().startsWith(needle)) {
+      return idx;
+    }
+  }
+  return -1;
+}
+
 /**
  * Bespoke, WCAG 2.2 AAA custom dropdown picker replacing native OS `<select>` spinners:
  * - Mobile / touch: smooth native `<dialog>` bottom sheet with large `min-h-12` rows and checkmark
@@ -88,6 +122,11 @@ export function CustomSelect({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const wasOpenRef = useRef(false);
+  const typeaheadRef = useRef<{ buffer: string; timer: ReturnType<typeof setTimeout> | null }>({
+    buffer: '',
+    timer: null,
+  });
   const { handleProps } = useSheetSwipeDismiss(dialogRef, () => setOpen(false), open && isCompact);
 
   const selectedOption = useMemo(
@@ -100,15 +139,26 @@ export function CustomSelect({
     if (idx >= 0) setActiveIndex(idx);
   }, [options, value]);
 
-  // Sync mobile bottom-sheet dialog open state
+  useEffect(() => {
+    return () => {
+      if (typeaheadRef.current.timer !== null) {
+        clearTimeout(typeaheadRef.current.timer);
+      }
+    };
+  }, []);
+
+  // Sync mobile bottom-sheet dialog open state and restore trigger focus on close
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && isCompact) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
+    if (open && isCompact && dialog && !dialog.open) {
+      dialog.showModal();
+    } else if ((!open || !isCompact) && dialog?.open) {
       dialog.close();
     }
+    if (wasOpenRef.current && !open) {
+      requestAnimationFrame(() => triggerRef.current?.focus());
+    }
+    wasOpenRef.current = open;
   }, [open, isCompact]);
 
   // Desktop viewport flip + outside click + Escape handling
@@ -152,15 +202,7 @@ export function CustomSelect({
   }, [open, activeIndex]);
 
   const moveIndex = (delta: number) => {
-    if (options.length === 0) return;
-    let next = activeIndex;
-    for (let i = 0; i < options.length; i += 1) {
-      next = (next + delta + options.length) % options.length;
-      if (!options[next]?.disabled) {
-        setActiveIndex(next);
-        return;
-      }
-    }
+    setActiveIndex((prev) => moveActiveOptionIndex(options, prev, delta));
   };
 
   const handleSelect = (opt: CustomSelectOption) => {
@@ -208,6 +250,18 @@ export function CustomSelect({
       triggerRef.current?.focus();
     } else if (e.key === 'Tab') {
       setOpen(false);
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const ta = typeaheadRef.current;
+      ta.buffer += e.key;
+      if (ta.timer !== null) clearTimeout(ta.timer);
+      ta.timer = setTimeout(() => {
+        ta.buffer = '';
+        ta.timer = null;
+      }, 600);
+      const match = findTypeaheadOptionIndex(options, activeIndex, ta.buffer);
+      if (match >= 0) {
+        setActiveIndex(match);
+      }
     }
   };
 
@@ -270,6 +324,7 @@ export function CustomSelect({
                 }}
                 type="button"
                 role="option"
+                tabIndex={idx === activeIndex ? 0 : -1}
                 aria-selected={selected}
                 disabled={opt.disabled}
                 onClick={() => handleSelect(opt)}
@@ -304,8 +359,10 @@ export function CustomSelect({
         </div>
       )}
 
-      {/* Mobile native <dialog> bottom sheet (portaled to body so nested close/cancel never bubbles into parent dialogs) */}
-      {typeof document !== 'undefined' &&
+      {/* Mobile native <dialog> bottom sheet — mounted ONLY when compact & open so it never overwrites desktop optionRefs */}
+      {open &&
+        isCompact &&
+        typeof document !== 'undefined' &&
         createPortal(
           <dialog
             ref={dialogRef}
@@ -368,6 +425,7 @@ export function CustomSelect({
                       }}
                       type="button"
                       role="option"
+                      tabIndex={idx === activeIndex ? 0 : -1}
                       aria-selected={selected}
                       disabled={opt.disabled}
                       onClick={(e) => {

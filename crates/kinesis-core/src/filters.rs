@@ -229,6 +229,8 @@ pub struct BoneLengthOutlierGate {
     head: usize,
     max_window: usize,
     max_rel_deviation: f64,
+    consecutive_rejects: usize,
+    last_reject_m: f64,
 }
 
 impl BoneLengthOutlierGate {
@@ -240,6 +242,8 @@ impl BoneLengthOutlierGate {
             head: 0,
             max_window: cap,
             max_rel_deviation: max_rel_deviation.clamp(0.05, 1.0),
+            consecutive_rejects: 0,
+            last_reject_m: 0.0,
         }
     }
 
@@ -251,11 +255,15 @@ impl BoneLengthOutlierGate {
         self.window.clear();
         self.scratch.clear();
         self.head = 0;
+        self.consecutive_rejects = 0;
+        self.last_reject_m = 0.0;
     }
 
     /// Returns `true` if `length_m` is accepted as anatomically consistent; `false` if outlier spike.
+    /// Rejects non-anatomical values even during warmup and re-seeds after 10 consecutive consistent
+    /// rejections so posture/distance scale shifts never permanently lock out tracking.
     pub fn check(&mut self, length_m: f64) -> bool {
-        if !length_m.is_finite() || length_m <= 0.01 {
+        if !length_m.is_finite() || !(0.08..=0.90).contains(&length_m) {
             return false;
         }
         if self.window.len() >= 5 {
@@ -268,9 +276,23 @@ impl BoneLengthOutlierGate {
             let med = *med_ref;
             let rel_dev = (length_m - med).abs() / med.max(1e-6);
             if rel_dev > self.max_rel_deviation {
-                return false;
+                if self.consecutive_rejects > 0
+                    && ((length_m - self.last_reject_m).abs() / self.last_reject_m.max(1e-6))
+                        <= 0.10
+                {
+                    self.consecutive_rejects += 1;
+                } else {
+                    self.consecutive_rejects = 1;
+                }
+                self.last_reject_m = length_m;
+                if self.consecutive_rejects >= 10 {
+                    self.reset();
+                } else {
+                    return false;
+                }
             }
         }
+        self.consecutive_rejects = 0;
         if self.window.len() < self.max_window {
             self.window.push(length_m);
         } else {
@@ -316,12 +338,17 @@ pub fn resample_uniform(
     let t0 = clean_t[0];
     let t1 = clean_t[clean_t.len() - 1];
     let span_s = (t1 - t0) * 0.001;
-    if span_s <= 0.05 {
+    if !span_s.is_finite() || span_s <= 0.05 || span_s > 600.0 {
         return None;
     }
 
+    const MAX_RESAMPLE_SAMPLES: usize = 20_000;
     let dt_ms = 1000.0 / target_fs_hz;
-    let n_out = (((t1 - t0) / dt_ms) + 1e-9).floor() as usize + 1;
+    let n_out_f = ((t1 - t0) / dt_ms) + 1e-9;
+    if !n_out_f.is_finite() || n_out_f < 3.0 || n_out_f > (MAX_RESAMPLE_SAMPLES - 1) as f64 {
+        return None;
+    }
+    let n_out = n_out_f.floor() as usize + 1;
     if n_out < 4 {
         return None;
     }
@@ -354,6 +381,22 @@ pub fn butterworth_lowpass_4th_zero_phase(values: &[f64], fs_hz: f64, cutoff_hz:
     if n < 6 || !fs_hz.is_finite() || fs_hz <= 2.0 {
         return values.to_vec();
     }
+    let first_finite = values
+        .iter()
+        .copied()
+        .find(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let mut sanitized = Vec::with_capacity(n);
+    let mut last_good = first_finite;
+    for &v in values {
+        if v.is_finite() {
+            last_good = v;
+            sanitized.push(v);
+        } else {
+            sanitized.push(last_good);
+        }
+    }
+    let values = &sanitized;
 
     // Correct cutoff frequency for dual-pass (Winter 2009: c = (2^(1/n) - 1)^0.25 with n = 2 passes)
     // so the combined 4th-order zero-phase response hits -3 dB at `cutoff_hz`.

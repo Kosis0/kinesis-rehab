@@ -13,7 +13,7 @@ import { useSheetSwipeDismiss } from '../hooks/useSheetSwipeDismiss';
 import type { ActiveSide, VisionWorkerMetrics } from '../vision/types';
 import type { PostureSupportMode } from './smartTracking';
 import type { OverlayStyle, StudioModeId } from './studioModes';
-import type { CalibrationProgressState, RomPoint } from './TelemetryRail';
+import type { CalibrationProgressState, RomPoint } from './telemetryTypes';
 
 export interface SessionSettingsDrawerProps {
   open: boolean;

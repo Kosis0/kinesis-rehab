@@ -76,14 +76,19 @@ pub fn evaluate_camera_readiness(
         }
         let p2 = pose.image_landmarks[idx];
         let lm = pose.world_landmarks[idx];
-        vis_sum += lm.visibility.clamp(0.0, 1.0);
+        let v = if lm.visibility.is_finite() {
+            lm.visibility.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        vis_sum += v;
         vis_count += 1;
         let min_vis = if seated_coronal { 0.50 } else { MIN_VISIBILITY };
         let in_box = p2.x.is_finite()
             && p2.y.is_finite()
             && (MARGIN_MIN..=MARGIN_MAX).contains(&p2.x)
             && (MARGIN_MIN..=MARGIN_MAX).contains(&p2.y);
-        if !in_box || lm.visibility < min_vis {
+        if !in_box || v < min_vis {
             framing_ok = false;
         }
     }
@@ -106,19 +111,19 @@ pub fn evaluate_camera_readiness(
     let shoulder_w = (ls2.x - rs2.x).abs();
     let distance_ok = match required_plane {
         AnatomicalPlane::TabletopHand => true,
-        _ if seated_coronal => (0.14..=0.55).contains(&shoulder_w),
-        _ => (0.18..=0.62).contains(&torso_h),
+        _ if seated_coronal => shoulder_w.is_finite() && (0.14..=0.55).contains(&shoulder_w),
+        _ => torso_h.is_finite() && (0.18..=0.62).contains(&torso_h),
     };
     if !distance_ok {
         if seated_coronal {
-            if shoulder_w < 0.14 {
+            if !shoulder_w.is_finite() || shoulder_w < 0.14 {
                 guidance.push(
                     "Move slightly closer to the camera so your shoulders fill the frame.".into(),
                 );
             } else {
                 guidance.push("Move slightly farther back so both arms fit comfortably.".into());
             }
-        } else if torso_h < 0.18 {
+        } else if !torso_h.is_finite() || torso_h < 0.18 {
             guidance.push("Move slightly closer to the camera (about 1.8 to 2.5 m away).".into());
         } else {
             guidance.push("Move slightly farther back so your full torso fits comfortably.".into());
@@ -128,7 +133,9 @@ pub fn evaluate_camera_readiness(
     // 3. Luminance check (`0..=255` mean frame brightness).
     let lighting_ok = mean_luma.is_finite() && (45.0..=225.0).contains(&mean_luma);
     if !lighting_ok {
-        if mean_luma < 45.0 {
+        if !mean_luma.is_finite() {
+            guidance.push("Adjust camera lighting so your body is evenly lit.".into());
+        } else if mean_luma < 45.0 {
             guidance.push("Add soft front lighting so landmarks stay clear.".into());
         } else {
             guidance.push("Reduce bright backlight or glare behind you.".into());
@@ -140,24 +147,44 @@ pub fn evaluate_camera_readiness(
     // `|yaw| = 90°` means standing side-on (shoulders along Z axis).
     let ls = pose.world_landmarks[PoseLandmarkId::LeftShoulder.idx()];
     let rs = pose.world_landmarks[PoseLandmarkId::RightShoulder.idx()];
+    let shoulders_valid = ls.is_finite()
+        && rs.is_finite()
+        && ls.visibility >= 0.50
+        && rs.visibility >= 0.50
+        && ((ls.x - rs.x).hypot(ls.z - rs.z) >= 0.15);
     let dx = ls.x - rs.x;
     let dz = ls.z - rs.z;
-    let abs_yaw_deg = dz.abs().atan2(dx.abs().max(1e-6)).to_degrees();
+    let abs_yaw_deg = if shoulders_valid {
+        dz.abs().atan2(dx.abs().max(1e-6)).to_degrees()
+    } else {
+        match required_plane {
+            AnatomicalPlane::Coronal => 90.0,
+            AnatomicalPlane::Sagittal => 0.0,
+            _ => 0.0,
+        }
+    };
 
     let (plane_ok, yaw_offset_deg) = match required_plane {
         AnatomicalPlane::Coronal => {
             let err = abs_yaw_deg;
-            if err > MAX_PLANE_YAW_ERR_DEG {
+            if !shoulders_valid {
+                guidance
+                    .push("Ensure both shoulders are clearly visible facing the camera.".into());
+            } else if err > MAX_PLANE_YAW_ERR_DEG {
                 guidance.push("Turn squarely to face the camera.".into());
             }
-            (err <= MAX_PLANE_YAW_ERR_DEG, err)
+            (shoulders_valid && err <= MAX_PLANE_YAW_ERR_DEG, err)
         }
         AnatomicalPlane::Sagittal => {
             let err = (abs_yaw_deg - 90.0).abs();
-            if err > MAX_PLANE_YAW_ERR_DEG {
+            if !shoulders_valid {
+                guidance.push(
+                    "Ensure your shoulders are clearly visible sideways to the camera.".into(),
+                );
+            } else if err > MAX_PLANE_YAW_ERR_DEG {
                 guidance.push("Turn sideways (90 degrees) to the camera for this drill.".into());
             }
-            (err <= MAX_PLANE_YAW_ERR_DEG, err)
+            (shoulders_valid && err <= MAX_PLANE_YAW_ERR_DEG, err)
         }
         AnatomicalPlane::TabletopHand | AnatomicalPlane::Any3D => (true, 0.0),
     };

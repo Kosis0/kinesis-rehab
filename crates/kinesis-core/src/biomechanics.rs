@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use nalgebra::Vector3;
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use crate::filters::{
     butterworth_lowpass_4th_zero_phase, resample_uniform, savgol_7_deriv1, savgol_7_deriv2,
     savgol_7_smooth, BoneLengthOutlierGate, OneEuroFilter3,
 };
-use crate::protocol::{CompensationType, ExerciseProtocol};
+use crate::protocol::{AngleMode, CompensationType, ExerciseProtocol};
 use crate::types::{
     AnatomicalPlane, CoachingCue, CuePriority, Landmark3D, Point3, PoseFrame, PoseLandmarkId,
     ProjectionPlane, TelemetryFrame,
@@ -17,6 +17,8 @@ use crate::types::{
 const COMP_RELEASE_GRACE_MS: f64 = 150.0;
 const MAX_REP_DURATION_MS: f64 = 30_000.0;
 const MAX_REP_SAMPLES: usize = 2_000;
+const PRE_ENTRY_MAX_SAMPLES: usize = 45;
+const MAX_COMPLETED_REPS: usize = 500;
 
 /// Active limb side tracked by [`BiomechanicsEngine`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -84,6 +86,7 @@ struct ResolvedJoint {
     vert: PoseLandmarkId,
     dist: PoseLandmarkId,
     plane: ProjectionPlane,
+    angle_mode: AngleMode,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -231,7 +234,10 @@ pub fn compute_ldlj(times_ms: &[f64], angular_vel_deg_s: &[f64]) -> Option<f64> 
     }
 
     let raw_fs = (n_in - 1) as f64 / dur_s;
-    let target_fs = raw_fs.clamp(20.0, 60.0);
+    if raw_fs < 15.0 {
+        return None;
+    }
+    let target_fs = raw_fs.clamp(15.0, 60.0);
     let (u_t, u_v_raw) =
         resample_uniform(&times_ms[..n_in], &angular_vel_deg_s[..n_in], target_fs)?;
     let n = u_v_raw.len();
@@ -304,7 +310,7 @@ pub fn compute_lsi_pct(affected: f64, unaffected: f64) -> Option<f64> {
     Some(((affected / unaffected) * 100.0).clamp(0.0, 200.0))
 }
 
-fn landmark_id_from_name(name: &str) -> Option<PoseLandmarkId> {
+pub(crate) fn landmark_id_from_name(name: &str) -> Option<PoseLandmarkId> {
     use PoseLandmarkId::*;
     match name {
         "nose" => Some(Nose),
@@ -371,10 +377,14 @@ pub struct BiomechanicsEngine {
     state: FsmState,
     awaiting_neutral: bool,
     rep_count: u32,
+    session_start_ts: Option<f64>,
+    session_limit_warned: bool,
     rep_start_ts: f64,
     last_ts_ms: Option<f64>,
     hold_start_ts: Option<f64>,
+    hold_end_ts: Option<f64>,
     hold_angles: Vec<f64>,
+    pre_entry_buf: VecDeque<(f64, f64, f64, f64)>,
     rep_times_ms: Vec<f64>,
     rep_angles_deg: Vec<f64>,
     rep_trunk_vels: Vec<f64>,
@@ -383,7 +393,7 @@ pub struct BiomechanicsEngine {
     rep_peak_deg: f64,
     rep_peak_primary_single_deg: f64,
     rep_peak_secondary_deg: f64,
-    prev_trunk_lean_deg: Option<(f64, f64)>,
+    prev_trunk_samples: VecDeque<(f64, f64)>,
     comp_timers: HashMap<usize, CompTimer>,
     comp_fired_in_rep: Vec<CompensationType>,
     completed_reps: Vec<RepSummary>,
@@ -402,6 +412,7 @@ impl BiomechanicsEngine {
                 vert: landmark_id_from_name(&j.vertex)?,
                 dist: landmark_id_from_name(&j.distal)?,
                 plane: j.projection,
+                angle_mode: j.angle_mode,
             })
         });
         Self {
@@ -415,10 +426,14 @@ impl BiomechanicsEngine {
             state: FsmState::Idle,
             awaiting_neutral: false,
             rep_count: 0,
+            session_start_ts: None,
+            session_limit_warned: false,
             rep_start_ts: 0.0,
             last_ts_ms: None,
             hold_start_ts: None,
+            hold_end_ts: None,
             hold_angles: Vec::new(),
+            pre_entry_buf: VecDeque::with_capacity(PRE_ENTRY_MAX_SAMPLES),
             rep_times_ms: Vec::new(),
             rep_angles_deg: Vec::new(),
             rep_trunk_vels: Vec::new(),
@@ -427,7 +442,7 @@ impl BiomechanicsEngine {
             rep_peak_deg: 0.0,
             rep_peak_primary_single_deg: 0.0,
             rep_peak_secondary_deg: 0.0,
-            prev_trunk_lean_deg: None,
+            prev_trunk_samples: VecDeque::with_capacity(6),
             comp_timers: HashMap::new(),
             comp_fired_in_rep: Vec::new(),
             completed_reps: Vec::new(),
@@ -462,7 +477,33 @@ impl BiomechanicsEngine {
     pub fn effective_target_deg(&self) -> f64 {
         self.target_rom_override
             .unwrap_or(self.protocol.fsm.target_deg)
-            .max(self.protocol.fsm.entry_deg + 5.0)
+            .max(self.protocol.fsm.rest_max_deg + 5.0)
+            .min(180.0)
+    }
+
+    fn effective_entry_exit_deg(&self) -> (f64, f64, f64) {
+        let target = self.effective_target_deg();
+        let base_target = self.protocol.fsm.target_deg;
+        if target < base_target && base_target > self.protocol.fsm.rest_max_deg + 1.0 {
+            let scale = ((target - self.protocol.fsm.rest_max_deg)
+                / (base_target - self.protocol.fsm.rest_max_deg))
+                .clamp(0.15, 1.0);
+            let entry = self.protocol.fsm.rest_max_deg
+                + (self.protocol.fsm.entry_deg - self.protocol.fsm.rest_max_deg) * scale;
+            let exit = self.protocol.fsm.rest_max_deg
+                + (self.protocol.fsm.exit_deg - self.protocol.fsm.rest_max_deg) * scale;
+            (
+                entry.min(target - 2.0),
+                exit.min(entry - 1.0).max(0.0),
+                target,
+            )
+        } else {
+            (
+                self.protocol.fsm.entry_deg,
+                self.protocol.fsm.exit_deg,
+                target,
+            )
+        }
     }
 
     pub fn protocol(&self) -> &ExerciseProtocol {
@@ -494,10 +535,14 @@ impl BiomechanicsEngine {
         self.state = FsmState::Idle;
         self.awaiting_neutral = false;
         self.rep_count = 0;
+        self.session_start_ts = None;
+        self.session_limit_warned = false;
         self.last_ts_ms = None;
         self.hold_start_ts = None;
+        self.hold_end_ts = None;
+        self.pre_entry_buf.clear();
         self.clear_rep_buffers();
-        self.prev_trunk_lean_deg = None;
+        self.prev_trunk_samples.clear();
         self.comp_timers.clear();
         self.comp_fired_in_rep.clear();
         self.completed_reps.clear();
@@ -510,6 +555,7 @@ impl BiomechanicsEngine {
 
     fn clear_rep_buffers(&mut self) {
         self.hold_start_ts = None;
+        self.hold_end_ts = None;
         self.hold_angles.clear();
         self.rep_times_ms.clear();
         self.rep_angles_deg.clear();
@@ -539,6 +585,9 @@ impl BiomechanicsEngine {
             }
         }
         if ts.is_finite() {
+            if self.session_start_ts.is_none() {
+                self.session_start_ts = Some(ts);
+            }
             self.last_ts_ms = Some(ts);
         }
 
@@ -554,30 +603,52 @@ impl BiomechanicsEngine {
         let secondary_angle_deg = measured.secondary;
         let tracked_vis_ok = measured.vis_ok;
         let bone_ok = measured.bone_ok;
-        let eff_confidence = if bone_ok {
+        let eff_confidence = if !confidence.is_finite() {
+            0.0
+        } else if bone_ok {
             confidence.clamp(0.0, 1.0)
         } else {
             (confidence * 0.6).clamp(0.0, 1.0)
         };
 
-        // Torso tilts & angular velocity for momentum checks.
-        let trunk_lat_deg = compute_trunk_tilt_deg(&smoothed, ProjectionPlane::CoronalXy);
-        let trunk_fwd_deg = compute_trunk_tilt_deg(&smoothed, ProjectionPlane::SagittalZy);
+        // Torso tilts & smoothed angular velocity in torso-local BodyFrame for momentum checks.
+        let (trunk_lat_deg, trunk_fwd_deg) = compute_trunk_tilts_body_frame(&smoothed);
         let active_trunk_deg = match self.protocol.required_plane {
             AnatomicalPlane::Sagittal => trunk_fwd_deg,
             _ => trunk_lat_deg,
         };
-        let trunk_vel_deg_s = match self.prev_trunk_lean_deg {
-            Some((prev_t, prev_a)) if ts - prev_t >= 1.0 && ts - prev_t <= 250.0 => {
-                (active_trunk_deg - prev_a) / ((ts - prev_t) * 0.001)
+        let trunk_vel_deg_s = if let Some(&(prev_t, prev_a)) = self.prev_trunk_samples.front() {
+            let dt_s = (ts - prev_t) * 0.001;
+            if (0.02..=0.50).contains(&dt_s) {
+                (active_trunk_deg - prev_a) / dt_s
+            } else {
+                0.0
             }
-            _ => 0.0,
+        } else {
+            0.0
         };
-        self.prev_trunk_lean_deg = Some((ts, active_trunk_deg));
+        if ts.is_finite() {
+            self.prev_trunk_samples.push_back((ts, active_trunk_deg));
+            while self.prev_trunk_samples.len() > 5 {
+                self.prev_trunk_samples.pop_front();
+            }
+        }
 
         // Debounced compensation detection with 150 ms release hysteresis.
         let mut active_compensations = Vec::new();
         let mut cues = Vec::new();
+        if let Some(start) = self.session_start_ts {
+            let max_ms = self.protocol.safety.max_session_min * 60_000.0;
+            if !self.session_limit_warned && max_ms > 0.0 && ts - start > max_ms {
+                self.session_limit_warned = true;
+                cues.push(CoachingCue {
+                    ts_ms: ts,
+                    priority: CuePriority::SafetyPause,
+                    code: "max_session_time".into(),
+                    message: "You reached the recommended session duration — great time to pause and rest.".into(),
+                });
+            }
+        }
         let shoulder_hike_ratio = compute_shoulder_hike_ratio(&smoothed);
         let knee_valgus_deg = compute_knee_valgus_deg(&smoothed, self.active_side);
         let cervical_deg = compute_cervical_protraction_deg(&smoothed, self.active_side);
@@ -628,11 +699,9 @@ impl BiomechanicsEngine {
         }
 
         let mut completed: Option<RepSummary> = None;
-        let entry_deg = self.protocol.fsm.entry_deg;
-        let exit_deg = self.protocol.fsm.exit_deg;
+        let (entry_deg, exit_deg, eff_target) = self.effective_entry_exit_deg();
         let hold_ms_req = self.protocol.fsm.hold_ms;
         let min_rep_ms = self.protocol.fsm.min_rep_ms;
-        let eff_target = self.effective_target_deg();
 
         if tracked_vis_ok && bone_ok && primary_angle_deg.is_finite() {
             match self.state {
@@ -646,6 +715,26 @@ impl BiomechanicsEngine {
                         self.state = FsmState::Ascending;
                         self.rep_start_ts = ts;
                         self.clear_rep_buffers();
+                        // Prepend recent pre-entry onset samples from local angle minimum
+                        // so LDLJ and DTW capture the full acceleration bell curve.
+                        if !self.pre_entry_buf.is_empty() {
+                            let mut min_idx = 0usize;
+                            let mut min_a = f64::INFINITY;
+                            for (idx, &(_, a, _, _)) in self.pre_entry_buf.iter().enumerate() {
+                                if a <= min_a {
+                                    min_a = a;
+                                    min_idx = idx;
+                                }
+                            }
+                            let pre: Vec<(f64, f64, f64, f64)> =
+                                self.pre_entry_buf.drain(min_idx..).collect();
+                            self.pre_entry_buf.clear();
+                            for (pt, pa, pv, pc) in pre {
+                                if ts - pt <= 1500.0 && pt < ts {
+                                    self.push_rep_sample(pt, pa, pv, pc);
+                                }
+                            }
+                        }
                         self.rep_peak_deg = primary_angle_deg;
                         self.rep_peak_primary_single_deg = measured.primary_single;
                         self.rep_peak_secondary_deg = secondary_angle_deg.unwrap_or(0.0);
@@ -655,6 +744,16 @@ impl BiomechanicsEngine {
                             trunk_vel_deg_s,
                             eff_confidence,
                         );
+                    } else {
+                        self.pre_entry_buf.push_back((
+                            ts,
+                            primary_angle_deg,
+                            trunk_vel_deg_s,
+                            eff_confidence,
+                        ));
+                        while self.pre_entry_buf.len() > PRE_ENTRY_MAX_SAMPLES {
+                            self.pre_entry_buf.pop_front();
+                        }
                     }
                 }
                 FsmState::Ascending => {
@@ -693,6 +792,7 @@ impl BiomechanicsEngine {
                         (elapsed / hold_ms_req).clamp(0.0, 1.0)
                     };
                     if primary_angle_deg < eff_target * 0.80 {
+                        self.hold_end_ts = Some(ts);
                         self.state = FsmState::Descending;
                     }
                 }
@@ -713,6 +813,9 @@ impl BiomechanicsEngine {
                                     code: "within_set_fatigue".into(),
                                     message: "Form or smoothness is dipping—great moment to rest and end this set early.".into(),
                                 });
+                            }
+                            if self.completed_reps.len() >= MAX_COMPLETED_REPS {
+                                self.completed_reps.remove(0);
                             }
                             self.completed_reps.push(rep.clone());
                             completed = Some(rep);
@@ -815,27 +918,43 @@ impl BiomechanicsEngine {
             self.protocol.required_plane,
             AnatomicalPlane::Coronal | AnatomicalPlane::Sagittal
         );
+        let angle_mode = joint.angle_mode;
         let measure_with_seated =
             |a: PoseLandmarkId, b: PoseLandmarkId, c: PoseLandmarkId, seated: bool| {
-                if seated {
-                    // Synthesize virtual hip straight below vertex (+Y downward in MediaPipe world coords).
-                    let vb = lm[b.idx()];
-                    let virtual_hip = Point3::new(vb.x, vb.y + 0.48, vb.z);
-                    compute_joint_angle_deg(
-                        virtual_hip,
-                        Point3::from_landmark(vb),
-                        Point3::from_landmark(lm[c.idx()]),
-                        joint.plane,
-                    )
-                } else if use_body_frame {
-                    compute_joint_angle_in_body_frame(lm, a, b, c, joint.plane)
-                } else {
-                    compute_joint_angle_deg(
-                        Point3::from_landmark(lm[a.idx()]),
-                        Point3::from_landmark(lm[b.idx()]),
-                        Point3::from_landmark(lm[c.idx()]),
-                        joint.plane,
-                    )
+                match angle_mode {
+                    AngleMode::Craniovertebral => {
+                        let p = Point3::from_landmark(lm[a.idx()]); // shoulder
+                        let v = Point3::from_landmark(lm[b.idx()]); // ear
+                        let horiz = (v.x - p.x).hypot(v.z - p.z).max(1e-6);
+                        let vert = (p.y - v.y).max(0.0); // MediaPipe Y-down: ear above shoulder -> p.y > v.y
+                        vert.atan2(horiz).to_degrees().clamp(0.0, 90.0)
+                    }
+                    AngleMode::Interior | AngleMode::DeviationFromStraight => {
+                        let base = if seated {
+                            let vb = lm[b.idx()];
+                            let virtual_hip = Point3::new(vb.x, vb.y + 0.48, vb.z);
+                            compute_joint_angle_deg(
+                                virtual_hip,
+                                Point3::from_landmark(vb),
+                                Point3::from_landmark(lm[c.idx()]),
+                                joint.plane,
+                            )
+                        } else if use_body_frame {
+                            compute_joint_angle_in_body_frame(lm, a, b, c, joint.plane)
+                        } else {
+                            compute_joint_angle_deg(
+                                Point3::from_landmark(lm[a.idx()]),
+                                Point3::from_landmark(lm[b.idx()]),
+                                Point3::from_landmark(lm[c.idx()]),
+                                joint.plane,
+                            )
+                        };
+                        if angle_mode == AngleMode::DeviationFromStraight {
+                            (180.0 - base).clamp(0.0, 180.0)
+                        } else {
+                            base
+                        }
+                    }
                 }
             };
 
@@ -893,14 +1012,8 @@ impl BiomechanicsEngine {
         self.rep_count += 1;
 
         let hold_ms = self.hold_start_ts.map_or(0.0, |start| {
-            let approx_end = self
-                .rep_times_ms
-                .iter()
-                .zip(self.rep_angles_deg.iter())
-                .rev()
-                .find(|&(_, &a)| a >= eff_target_deg * 0.80)
-                .map_or(ts_ms, |(&t, _)| t);
-            (approx_end - start).max(0.0)
+            let end_ts = self.hold_end_ts.unwrap_or(ts_ms);
+            (end_ts - start).max(0.0)
         });
         let hold_met = hold_ms_req <= 0.0 || hold_ms >= hold_ms_req * 0.85;
         let hold_sd_deg = std_dev(&self.hold_angles);
@@ -916,21 +1029,18 @@ impl BiomechanicsEngine {
             (None, None) => None,
         };
 
-        let lsi_pct = if (self.protocol.bilateral || self.active_side == ActiveSide::Bilateral)
-            && self.rep_peak_secondary_deg > 1.0
+        // Only emit intra-rep LSI when BOTH limbs are actively moving (never against a
+        // resting ~12° contralateral arm, which produced bogus 200% unilateral LSI).
+        let lsi_pct = if self.active_side == ActiveSide::Bilateral
+            && self.rep_peak_secondary_deg >= self.protocol.fsm.entry_deg
         {
-            match self.active_side {
-                ActiveSide::Bilateral => {
-                    let lo = self
-                        .rep_peak_primary_single_deg
-                        .min(self.rep_peak_secondary_deg);
-                    let hi = self
-                        .rep_peak_primary_single_deg
-                        .max(self.rep_peak_secondary_deg);
-                    compute_lsi_pct(lo, hi)
-                }
-                _ => compute_lsi_pct(self.rep_peak_deg, self.rep_peak_secondary_deg),
-            }
+            let lo = self
+                .rep_peak_primary_single_deg
+                .min(self.rep_peak_secondary_deg);
+            let hi = self
+                .rep_peak_primary_single_deg
+                .max(self.rep_peak_secondary_deg);
+            compute_lsi_pct(lo, hi)
         } else {
             None
         };
@@ -1078,6 +1188,50 @@ fn std_dev(vals: &[f64]) -> f64 {
     var.max(0.0).sqrt()
 }
 
+/// Computes `(lateral_tilt_deg, forward_tilt_deg)` in the subject's torso-local horizontal
+/// basis so sideways sagittal users report true forward lean (not 0° forward / 45° lateral).
+fn compute_trunk_tilts_body_frame(lm: &[Landmark3D; 33]) -> (f64, f64) {
+    use PoseLandmarkId::*;
+    let pelvis_vis = lm[LeftHip.idx()]
+        .visibility
+        .min(lm[RightHip.idx()].visibility);
+    let shoulder_vis = lm[LeftShoulder.idx()]
+        .visibility
+        .min(lm[RightShoulder.idx()].visibility);
+    if pelvis_vis < 0.45 && shoulder_vis >= 0.45 {
+        return (0.0, 0.0);
+    }
+    let ls = lm[LeftShoulder.idx()].to_vec();
+    let rs = lm[RightShoulder.idx()].to_vec();
+    let lh = lm[LeftHip.idx()].to_vec();
+    let rh = lm[RightHip.idx()].to_vec();
+    let spine = 0.5 * (ls + rs) - 0.5 * (lh + rh);
+    if spine.norm() < 0.05 {
+        return (0.0, 0.0);
+    }
+    let world_up = Vector3::new(0.0, -1.0, 0.0);
+    let up_comp = spine.dot(&world_up).max(1e-6);
+    let hip_h = Vector3::new(lh.x - rh.x, 0.0, lh.z - rh.z);
+    let sh_h = Vector3::new(ls.x - rs.x, 0.0, ls.z - rs.z);
+    let left_raw = if hip_h.norm() >= 0.05 { hip_h } else { sh_h };
+    if left_raw.norm() < 0.05 {
+        return (
+            compute_trunk_tilt_deg(lm, ProjectionPlane::CoronalXy),
+            compute_trunk_tilt_deg(lm, ProjectionPlane::SagittalZy),
+        );
+    }
+    let left = left_raw.normalize();
+    let forward = left.cross(&world_up);
+    let fwd_dir = if forward.norm() >= 1e-6 {
+        forward.normalize()
+    } else {
+        Vector3::new(0.0, 0.0, -1.0)
+    };
+    let lat_deg = spine.dot(&left).abs().atan2(up_comp).to_degrees();
+    let fwd_deg = spine.dot(&fwd_dir).abs().atan2(up_comp).to_degrees();
+    (lat_deg, fwd_deg)
+}
+
 fn compute_trunk_tilt_deg(lm: &[Landmark3D; 33], plane: ProjectionPlane) -> f64 {
     use PoseLandmarkId::*;
     let pelvis_vis = lm[LeftHip.idx()]
@@ -1133,12 +1287,32 @@ fn compute_knee_valgus_deg(lm: &[Landmark3D; 33], side: ActiveSide) -> f64 {
         ActiveSide::Right => (RightHip, RightKnee, RightAnkle),
         _ => (LeftHip, LeftKnee, LeftAnkle),
     };
-    let ang = compute_joint_angle_deg(
-        Point3::from_landmark(lm[h.idx()]),
-        Point3::from_landmark(lm[k.idx()]),
-        Point3::from_landmark(lm[a.idx()]),
-        ProjectionPlane::CoronalXy,
-    );
+    let lh = lm[LeftHip.idx()].to_vec();
+    let rh = lm[RightHip.idx()].to_vec();
+    let hip_h = Vector3::new(lh.x - rh.x, 0.0, lh.z - rh.z);
+    if hip_h.norm() < 0.05 {
+        return 0.0;
+    }
+    let left = hip_h.normalize();
+    let world_up = Vector3::new(0.0, -1.0, 0.0);
+    // Project hip->knee->ankle onto the subject's frontal (left, up) plane so sagittal
+    // knee flexion in side-on Sit-to-Stand never triggers false frontal knee valgus.
+    let p = lm[h.idx()].to_vec();
+    let v = lm[k.idx()].to_vec();
+    let d = lm[a.idx()].to_vec();
+    let v1 = p - v;
+    let v2 = d - v;
+    let p1 = nalgebra::Vector2::new(v1.dot(&left), v1.dot(&world_up));
+    let p2 = nalgebra::Vector2::new(v2.dot(&left), v2.dot(&world_up));
+    let n1 = p1.norm();
+    let n2 = p2.norm();
+    if n1 < 1e-6 || n2 < 1e-6 {
+        return 0.0;
+    }
+    let ang = (p1.dot(&p2) / (n1 * n2))
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees();
     (180.0 - ang).max(0.0)
 }
 
@@ -1148,10 +1322,12 @@ fn compute_cervical_protraction_deg(lm: &[Landmark3D; 33], side: ActiveSide) -> 
         ActiveSide::Right => (RightShoulder, RightEar),
         _ => (LeftShoulder, LeftEar),
     };
-    let sh = Point3::from_landmark(lm[sh_id.idx()]);
-    let ear = Point3::from_landmark(lm[ear_id.idx()]);
-    let vertical_up = Point3::new(sh.x, sh.y - 1.0, sh.z);
-    compute_joint_angle_deg(ear, sh, vertical_up, ProjectionPlane::SagittalZy)
+    let sh = lm[sh_id.idx()].to_vec();
+    let ear = lm[ear_id.idx()].to_vec();
+    let delta = ear - sh;
+    let horiz = delta.x.hypot(delta.z);
+    let vert = (-delta.y).max(1e-6);
+    horiz.atan2(vert).to_degrees()
 }
 
 #[cfg(test)]

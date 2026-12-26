@@ -7,20 +7,21 @@
   "modality": "full_body",
   "required_plane": "coronal",
   "coding": {
-    "loinc": "41341-9",
+    "loinc": "100340-9",
     "snomed_body_site": "24136001",
     "ucum_unit": "deg"
   },
   "mdc95": 5,
   "recommended_proms": [
-    "KOOS_JR",
+    "KOOS-JR",
     "PSFS"
   ],
   "primary_joint": {
     "proximal": "left_shoulder",
     "vertex": "left_hip",
     "distal": "left_knee",
-    "projection": "coronal_xy"
+    "projection": "coronal_xy",
+    "angle_mode": "deviation_from_straight"
   },
   "bilateral": true,
   "fsm": {

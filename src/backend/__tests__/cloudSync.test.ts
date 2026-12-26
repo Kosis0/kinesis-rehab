@@ -7,7 +7,7 @@ import { createFreshUserStore } from '../../clinical/clinicalLogic';
 describe('supabaseClient & cloudSync', () => {
   it('maps raw auth errors into calm plain-English messages', () => {
     expect(mapAuthErrorMessage({ message: 'Invalid login credentials' })).toMatch(/does not match/i);
-    expect(mapAuthErrorMessage({ message: 'User already registered' })).toMatch(/already exists/i);
+    expect(mapAuthErrorMessage({ message: 'User already registered' })).toMatch(/unable to create an account/i);
     expect(mapAuthErrorMessage({ message: 'Email not confirmed' })).toMatch(/confirm your email/i);
     expect(mapAuthErrorMessage({ message: 'Failed to fetch' })).toMatch(/internet connection/i);
     expect(mapAuthErrorMessage({ message: 'rate limit exceeded' })).toMatch(/wait a moment/i);
@@ -214,5 +214,127 @@ describe('supabaseClient & cloudSync', () => {
     expect(upserts.get('workout_sessions')?.opts).toEqual({ onConflict: 'user_id,client_id' });
     expect(upserts.get('daily_check_ins')?.opts).toEqual({ onConflict: 'user_id,date_iso' });
     expect(upserts.get('prom_records')?.opts).toEqual({ onConflict: 'user_id,client_id' });
+  });
+
+  it('merges offline local records with cloud state without wiping unsynced workouts', async () => {
+    const { mergeLocalAndCloudState } = await import('../cloudSync');
+    const base = createFreshUserStore({
+      displayName: 'Alex',
+      focusProtocolId: 'ortho_shoulder_abduction',
+      careMode: 'self_guided',
+      preferredPosture: 'auto',
+      baselinePain: 2,
+      psfsActivity: 'Reach',
+      psfsScore: 6,
+      todayIso: '2026-12-25',
+    });
+    const cloud = {
+      ...base,
+      sessions: [
+        {
+          id: 'sess-cloud',
+          dateIso: '2026-12-24',
+          protocolId: 'ortho_shoulder_abduction',
+          protocolName: 'Side Arm Raise',
+          meanRomDeg: 100,
+          peakRomDeg: 108,
+          repCount: 10,
+          meanLdlj: -7.0,
+          meanLsiPct: null,
+          postPain010: 2,
+          postRpe110: 4,
+          zone: 'green' as const,
+          nextDayFlare: false,
+          restingPainTrendRising: false,
+        },
+      ],
+    };
+    const local = {
+      ...base,
+      sessions: [
+        {
+          id: 'sess-offline',
+          dateIso: '2026-12-25',
+          protocolId: 'ortho_shoulder_abduction',
+          protocolName: 'Side Arm Raise',
+          meanRomDeg: 106,
+          peakRomDeg: 112,
+          repCount: 10,
+          meanLdlj: -6.8,
+          meanLsiPct: null,
+          postPain010: 1,
+          postRpe110: 3,
+          zone: 'green' as const,
+          nextDayFlare: false,
+          restingPainTrendRising: false,
+        },
+      ],
+    };
+    const merged = mergeLocalAndCloudState(local, cloud);
+    expect(merged.sessions.map((s) => s.id)).toEqual(['sess-cloud', 'sess-offline']);
+  });
+
+  it('sanitizes NaN/Infinity and propagates explicit deletions on push', async () => {
+    const deleted: Array<{ table: string; ids: readonly string[] }> = [];
+    let pushedSession: Record<string, unknown> | undefined;
+    const client = {
+      from: (table: string) => ({
+        upsert: vi.fn(async (payload: unknown) => {
+          if (table === 'workout_sessions' && Array.isArray(payload)) {
+            pushedSession = payload[0] as Record<string, unknown>;
+          }
+          return { error: null };
+        }),
+        delete: () => ({
+          eq: () => ({
+            in: async (_col: string, vals: readonly string[]) => {
+              deleted.push({ table, ids: vals });
+              return { error: null };
+            },
+          }),
+        }),
+      }),
+    } as unknown as SupabaseClient;
+
+    const store = createFreshUserStore({
+      displayName: 'Alex',
+      focusProtocolId: 'ortho_shoulder_abduction',
+      careMode: 'self_guided',
+      preferredPosture: 'auto',
+      baselinePain: 2,
+      psfsActivity: 'Reach',
+      psfsScore: 6,
+      todayIso: '2026-12-25',
+    });
+    store.sessions.push({
+      id: 'sess-nan',
+      dateIso: '2026-12-25',
+      protocolId: 'ortho_shoulder_abduction',
+      protocolName: 'Side Arm Raise',
+      meanRomDeg: Number.NaN,
+      peakRomDeg: Number.POSITIVE_INFINITY,
+      repCount: 8,
+      meanLdlj: Number.NaN,
+      meanLsiPct: 90,
+      postPain010: 2,
+      postRpe110: 4,
+      zone: 'green',
+      nextDayFlare: false,
+      restingPainTrendRising: false,
+    });
+
+    const res = await pushCloudAccountState(client, 'user-1', store, undefined, {
+      sessionIds: ['sess-removed'],
+      promIds: ['prom-removed'],
+    });
+    expect(res.ok).toBe(true);
+    const sessionRow = pushedSession as unknown as Record<string, unknown>;
+    expect(sessionRow.mean_rom_deg).toBe(0);
+    expect(sessionRow.peak_rom_deg).toBe(0);
+    expect(sessionRow.mean_ldlj).toBeNull();
+    expect(deleted).toEqual([
+      { table: 'workout_sessions', ids: ['sess-removed'] },
+      { table: 'prom_records', ids: ['prom-removed'] },
+    ]);
   });
 });

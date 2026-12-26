@@ -19,13 +19,18 @@ let cachedPromise: Promise<KinesisWasmModule> | null = null;
 
 export function loadKinesisWasm(): Promise<KinesisWasmModule> {
   if (!cachedPromise) {
-    cachedPromise = init({ module_or_path: wasmUrl }).then(() => ({
-      KinesisSessionWasm,
-      check_red_flags,
-      compute_ldlj_wasm,
-      evaluate_joint_angle,
-      version,
-    }));
+    cachedPromise = init({ module_or_path: wasmUrl })
+      .then(() => ({
+        KinesisSessionWasm,
+        check_red_flags,
+        compute_ldlj_wasm,
+        evaluate_joint_angle,
+        version,
+      }))
+      .catch((err) => {
+        cachedPromise = null;
+        throw err;
+      });
   }
   return cachedPromise;
 }

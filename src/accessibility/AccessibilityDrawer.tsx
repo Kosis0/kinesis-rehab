@@ -6,6 +6,7 @@ import {
 import type { VoiceCoachVerbosity } from '../audio/workoutVoiceCoach';
 import { useAuth } from '../auth/AuthContext';
 import { CustomSelect } from '../components/CustomSelect';
+import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { useSheetSwipeDismiss } from '../hooks/useSheetSwipeDismiss';
 import { resetAppSettings, useAppSettings } from '../settings/appSettings';
 import { listVideoDevices, type CameraDeviceInfo } from '../vision/camera';
@@ -101,6 +102,9 @@ export function AccessibilityDrawer() {
   const [nameDraft, setNameDraft] = useState(auth.user?.displayName ?? '');
   const [accountMsg, setAccountMsg] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
   const [accountBusy, setAccountBusy] = useState(false);
+  const [unsyncedSignOutPrompt, setUnsyncedSignOutPrompt] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteExpanded, setDeleteExpanded] = useState(false);
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
@@ -109,6 +113,7 @@ export function AccessibilityDrawer() {
   const gesturesId = useId();
   const cameraSelectId = useId();
   const accountNameId = useId();
+  const deleteConfirmId = useId();
   const { handleProps } = useSheetSwipeDismiss(dialogRef, () => setDrawerOpen(false), drawerOpen);
 
   useEffect(() => {
@@ -183,9 +188,9 @@ export function AccessibilityDrawer() {
             className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--border-strong)] sm:hidden"
           />
           <div className="flex items-center justify-between gap-3">
-            <h1 id={titleId} className="text-lg font-extrabold tracking-[-0.025em]">
+            <h2 id={titleId} className="text-lg font-extrabold tracking-[-0.025em]">
               Settings
-            </h1>
+            </h2>
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
@@ -195,33 +200,21 @@ export function AccessibilityDrawer() {
             </button>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="Settings sections"
-            className="mt-3 grid grid-cols-4 gap-1 rounded-2xl bg-[var(--surface-well)] p-1"
-          >
-            {([
-              { id: 'account', label: 'Account' },
-              { id: 'appearance', label: 'Display' },
-              { id: 'voice', label: 'Voice' },
-              { id: 'camera', label: 'Camera' },
-            ] as const).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={tab === t.id}
-                onClick={() => setTab(t.id)}
-                className={`btn-tactile min-h-10 rounded-xl px-1.5 text-xs font-bold transition ${
-                  tab === t.id
-                    ? 'bg-[var(--surface-card)] text-[var(--accent-ink)] shadow-xs'
-                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<SettingsTab>
+            mode="tablist"
+            ariaLabel="Settings sections"
+            value={tab}
+            onChange={setTab}
+            fullWidth
+            size="sm"
+            className="mt-3"
+            options={[
+              { value: 'account', label: 'Account' },
+              { value: 'appearance', label: 'Display' },
+              { value: 'voice', label: 'Voice' },
+              { value: 'camera', label: 'Camera' },
+            ]}
+          />
         </div>
 
         {/* Tab Panel Content */}
@@ -324,20 +317,154 @@ export function AccessibilityDrawer() {
               </div>
 
               <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-                Camera video and body tracking stay strictly on your device. Only your plan,
-                completed sessions, check-ins, and preferences sync to your account.
+                Camera video and body tracking stay on your device. Structured progress (plan,
+                completed sessions, check-ins, and preferences) syncs to KINESIS Cloud.
               </p>
+
+              {unsyncedSignOutPrompt && (
+                <div
+                  role="alert"
+                  className="space-y-2.5 rounded-2xl border border-[var(--amber-border)] bg-[var(--amber-soft)] p-4 text-xs text-[var(--amber-ink)]"
+                >
+                  <p className="font-bold">You have changes that haven&apos;t synced yet.</p>
+                  <p>
+                    Signing out now will clear unsynced local data on this device. You can retry
+                    sync first or sign out anyway.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={accountBusy}
+                      onClick={() => {
+                        void (async () => {
+                          setAccountBusy(true);
+                          try {
+                            await auth.syncNow();
+                            const res = await auth.signOut();
+                            if (res.ok) {
+                              setUnsyncedSignOutPrompt(false);
+                              setDrawerOpen(false);
+                            }
+                          } finally {
+                            setAccountBusy(false);
+                          }
+                        })();
+                      }}
+                      className="btn-tactile min-h-11 rounded-xl bg-[var(--accent)] px-4 text-xs font-bold text-white disabled:opacity-50"
+                    >
+                      Retry Sync &amp; Sign Out
+                    </button>
+                    <button
+                      type="button"
+                      disabled={accountBusy}
+                      onClick={() => {
+                        void (async () => {
+                          setAccountBusy(true);
+                          try {
+                            await auth.signOut({ force: true });
+                            setUnsyncedSignOutPrompt(false);
+                            setDrawerOpen(false);
+                          } finally {
+                            setAccountBusy(false);
+                          }
+                        })();
+                      }}
+                      className="btn-tactile min-h-11 rounded-xl border border-[var(--rose-border)] bg-[var(--rose-soft)] px-4 text-xs font-bold text-[var(--rose-ink)] disabled:opacity-50"
+                    >
+                      Sign Out Anyway
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <button
                 type="button"
+                disabled={accountBusy}
                 onClick={() => {
-                  setDrawerOpen(false);
-                  void auth.signOut();
+                  void (async () => {
+                    setAccountBusy(true);
+                    setAccountMsg(null);
+                    try {
+                      const res = await auth.signOut();
+                      if (res.ok) {
+                        setUnsyncedSignOutPrompt(false);
+                        setDrawerOpen(false);
+                      } else if (res.hasUnsyncedChanges) {
+                        setUnsyncedSignOutPrompt(true);
+                      }
+                    } finally {
+                      setAccountBusy(false);
+                    }
+                  })();
                 }}
-                className="btn-tactile min-h-12 w-full rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-soft)] px-4 text-xs font-bold text-[var(--rose-ink)]"
+                className="btn-tactile min-h-12 w-full rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-soft)] px-4 text-xs font-bold text-[var(--rose-ink)] disabled:opacity-50"
               >
                 Sign Out
               </button>
+
+              <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)]/60 p-4">
+                <button
+                  type="button"
+                  aria-expanded={deleteExpanded}
+                  onClick={() => {
+                    setDeleteExpanded((v) => !v);
+                    setDeleteConfirmText('');
+                  }}
+                  className="btn-tactile flex min-h-11 w-full items-center justify-between text-left text-xs font-bold text-[var(--rose-ink)]"
+                >
+                  <span>Delete Account &amp; Cloud Data</span>
+                  <span aria-hidden="true">{deleteExpanded ? '−' : '+'}</span>
+                </button>
+                {deleteExpanded && (
+                  <div className="mt-3 space-y-2.5 border-t border-[var(--border-hairline)] pt-3">
+                    <p className="text-xs text-[var(--ink-secondary)]">
+                      Permanently erases your KINESIS Cloud account, sessions, check-ins, and
+                      local cache (GDPR Art. 17). This cannot be undone.
+                    </p>
+                    <label
+                      htmlFor={deleteConfirmId}
+                      className="block text-xs font-semibold text-[var(--ink-primary)]"
+                    >
+                      Type <span className="font-mono font-bold">DELETE</span> to confirm
+                    </label>
+                    <input
+                      id={deleteConfirmId}
+                      type="text"
+                      value={deleteConfirmText}
+                      onChange={(e) => setDeleteConfirmText(e.target.value)}
+                      autoComplete="off"
+                      placeholder="DELETE"
+                      className="min-h-11 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 text-sm text-[var(--ink-primary)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={accountBusy || deleteConfirmText.trim() !== 'DELETE'}
+                      onClick={() => {
+                        void (async () => {
+                          setAccountBusy(true);
+                          setAccountMsg(null);
+                          try {
+                            const res = await auth.deleteAccount();
+                            if (res.ok) {
+                              setDrawerOpen(false);
+                            } else {
+                              setAccountMsg({
+                                text: res.error ?? 'Could not delete account.',
+                                tone: 'err',
+                              });
+                            }
+                          } finally {
+                            setAccountBusy(false);
+                          }
+                        })();
+                      }}
+                      className="btn-tactile min-h-11 w-full rounded-xl bg-[var(--rose)] px-4 text-xs font-bold text-white disabled:opacity-45"
+                    >
+                      Permanently Delete Account
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

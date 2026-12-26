@@ -24,6 +24,7 @@ export interface AppSettings {
 
 const STORAGE_KEY = 'kinesis-app-settings-v1';
 export const APP_SETTINGS_EVENT = 'kinesis-app-settings-changed';
+let memoryFallbackSettings: Partial<AppSettings> = {};
 
 export function loadAppSettings(): AppSettings {
   const tts = loadCloudTtsSettings();
@@ -40,7 +41,23 @@ export function loadAppSettings(): AppSettings {
   if (typeof window === 'undefined') return fallback;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallback;
+    if (!raw) {
+      return {
+        ...fallback,
+        ...(memoryFallbackSettings.cameraDeviceId !== undefined
+          ? { cameraDeviceId: memoryFallbackSettings.cameraDeviceId }
+          : {}),
+        ...(memoryFallbackSettings.trackingQuality !== undefined
+          ? { trackingQuality: memoryFallbackSettings.trackingQuality }
+          : {}),
+        ...(memoryFallbackSettings.trackingHardware !== undefined
+          ? { trackingHardware: memoryFallbackSettings.trackingHardware }
+          : {}),
+        ...(memoryFallbackSettings.enableGestures !== undefined
+          ? { enableGestures: memoryFallbackSettings.enableGestures }
+          : {}),
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     return {
       cameraDeviceId: typeof parsed.cameraDeviceId === 'string' ? parsed.cameraDeviceId : '',
@@ -52,7 +69,21 @@ export function loadAppSettings(): AppSettings {
       neuralVoiceId: tts.voiceId,
     };
   } catch {
-    return fallback;
+    return {
+      ...fallback,
+      ...(memoryFallbackSettings.cameraDeviceId !== undefined
+        ? { cameraDeviceId: memoryFallbackSettings.cameraDeviceId }
+        : {}),
+      ...(memoryFallbackSettings.trackingQuality !== undefined
+        ? { trackingQuality: memoryFallbackSettings.trackingQuality }
+        : {}),
+      ...(memoryFallbackSettings.trackingHardware !== undefined
+        ? { trackingHardware: memoryFallbackSettings.trackingHardware }
+        : {}),
+      ...(memoryFallbackSettings.enableGestures !== undefined
+        ? { enableGestures: memoryFallbackSettings.enableGestures }
+        : {}),
+    };
   }
 }
 
@@ -75,19 +106,21 @@ export function saveAppSettings(patch: Partial<AppSettings>): AppSettings {
     });
   }
 
+  memoryFallbackSettings = {
+    cameraDeviceId: next.cameraDeviceId,
+    trackingQuality: next.trackingQuality,
+    trackingHardware: next.trackingHardware,
+    enableGestures: next.enableGestures,
+  };
+
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({
-          cameraDeviceId: next.cameraDeviceId,
-          trackingQuality: next.trackingQuality,
-          trackingHardware: next.trackingHardware,
-          enableGestures: next.enableGestures,
-        }),
+        JSON.stringify(memoryFallbackSettings),
       );
     } catch {
-      // Ignore storage restrictions
+      // Ignore storage restrictions; memoryFallbackSettings keeps values for this tab.
     }
     window.dispatchEvent(new CustomEvent<AppSettings>(APP_SETTINGS_EVENT, { detail: next }));
   }
@@ -103,6 +136,7 @@ export function resetAppSettings(): AppSettings {
     enableGestures: false,
     voiceVerbosity: 'full',
     voiceEngineMode: 'local_os',
+    neuralVoiceId: 'en-US-Chirp3-HD-Aoede',
   });
 }
 
@@ -114,8 +148,22 @@ export function useAppSettings(): [AppSettings, (patch: Partial<AppSettings>) =>
       const detail = (ev as CustomEvent<AppSettings>).detail;
       setSettings(detail ?? loadAppSettings());
     };
+    const onStorage = (ev: StorageEvent) => {
+      if (
+        ev.key === null ||
+        ev.key === STORAGE_KEY ||
+        ev.key === 'kinesis-cloud-tts-v1' ||
+        ev.key === 'kinesis-voice-coach-verbosity-v1'
+      ) {
+        setSettings(loadAppSettings());
+      }
+    };
     window.addEventListener(APP_SETTINGS_EVENT, onChange);
-    return () => window.removeEventListener(APP_SETTINGS_EVENT, onChange);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(APP_SETTINGS_EVENT, onChange);
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
   const update = useCallback((patch: Partial<AppSettings>) => {

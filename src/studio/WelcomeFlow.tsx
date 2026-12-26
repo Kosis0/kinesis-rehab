@@ -90,15 +90,21 @@ export function WelcomeFlow({ initialDisplayName = '', onComplete }: WelcomeFlow
   return (
     <div className="flex min-h-[100dvh] flex-col bg-[var(--surface-canvas)] px-5 pb-[max(env(safe-area-inset-bottom,0px),24px)] pt-[max(env(safe-area-inset-top,0px),24px)] text-[var(--ink-primary)]">
       <main className="mx-auto flex w-full max-w-[540px] flex-1 flex-col justify-center">
-        <div className="mb-5 flex items-center gap-3">
-          <WelcomeBrandMark />
-          <div>
-            <div className="text-xs font-extrabold tracking-[0.18em] text-[var(--accent-ink)] uppercase">
-              Personalize Your Plan
+        <div className="mb-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <WelcomeBrandMark />
+            <div>
+              <div className="font-mono text-[11px] font-bold tracking-[0.14em] text-[var(--accent-ink)] uppercase">
+                Personalize Your Plan
+              </div>
+              <div className="text-xs text-[var(--ink-secondary)]">
+                Step {step} of 2 · Saved to your account
+              </div>
             </div>
-            <div className="text-xs text-[var(--ink-secondary)]">
-              Step {step} of 2 · Saved to your account
-            </div>
+          </div>
+          <div aria-hidden="true" className="flex items-center gap-1.5">
+            <span className="h-1.5 w-8 rounded-full bg-[var(--accent-bright)]" />
+            <span className={`h-1.5 w-8 rounded-full ${step === 2 ? 'bg-[var(--accent-bright)]' : 'bg-[var(--border-strong)] opacity-35'}`} />
           </div>
         </div>
 
@@ -203,7 +209,7 @@ export function WelcomeFlow({ initialDisplayName = '', onComplete }: WelcomeFlow
                 A few quick details
               </h1>
               <p className="mt-1 text-sm text-[var(--ink-secondary)]">
-                Everything stays privately on your device. Skip anything you like.
+                Camera video stays on your device. Preferences sync to your account. Skip anything you like.
               </p>
             </div>
 

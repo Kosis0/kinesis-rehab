@@ -73,6 +73,8 @@ interface AudioGlobals {
 interface EditableTargetLike {
   tagName?: unknown;
   isContentEditable?: unknown;
+  getAttribute?: (name: string) => string | null;
+  closest?: (selector: string) => Element | null;
 }
 
 export interface SpeechBridgeCallbacks {
@@ -227,9 +229,25 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   if (el.isContentEditable === true) return true;
   if (typeof el.tagName === 'string') {
     const tag = el.tagName.toUpperCase();
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') return true;
+  }
+  if (typeof el.getAttribute === 'function') {
+    const role = el.getAttribute('role')?.toLowerCase();
+    if (role === 'button' || role === 'tab' || role === 'option') return true;
+  }
+  if (typeof el.closest === 'function') {
+    if (el.closest('button, a, summary, [role="button"], [role="tab"], [role="option"]')) {
+      return true;
+    }
   }
   return false;
+}
+
+function isModalDialogOpen(): boolean {
+  return typeof document !== 'undefined' && typeof document.querySelector === 'function'
+    ? document.querySelector('dialog[open]') !== null
+    : false;
 }
 
 function parseManifestModels(raw: unknown): ManifestModelEntry[] | null {
@@ -282,6 +300,10 @@ export class SpeechBridge {
   private micSessionSeq = 0;
   private utteranceSeq = 0;
   private echoTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private ttsKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private ttsWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private speakAfterCancelTimer: ReturnType<typeof setTimeout> | null = null;
   private preferredVoice: SpeechSynthesisVoice | null = null;
   private voicesChangedCleanup: (() => void) | null = null;
   private readonly lastGestureTsByName = new Map<string, number>();
@@ -361,7 +383,8 @@ export class SpeechBridge {
   }
 
   async prewarmPhrases(phrases: readonly string[]): Promise<void> {
-    if (this.disposed || this.tauri) return;
+    if (this.disposed) return;
+    if (this.cloudTts.getSettings().engineMode !== 'cloud_neural') return;
     await this.cloudTts.prewarm(phrases);
   }
 
@@ -680,14 +703,28 @@ export class SpeechBridge {
   async speakCue(cue: SpeechCueRequest): Promise<void> {
     if (this.disposed) return;
 
+    const mode = this.cloudTts.getSettings().engineMode;
+
     if (this.tauri) {
+      if (
+        mode === 'cloud_neural' &&
+        !this.status.muted &&
+        this.cloudTts.canAttempt(cue.text) &&
+        (cue.priority !== 'safety_pause' || this.cloudTts.hasMemoryCached(cue.text))
+      ) {
+        const decision = this.cueQueue.enqueue(cue, Date.now());
+        if (decision.action === 'speak' || decision.action === 'preempt') {
+          await this.speakBrowserCue(decision.cue, decision.action === 'preempt');
+        }
+        return;
+      }
       await this.invokeTauri<void>('speech_speak_cue', { req: cue });
       return;
     }
 
     if (this.status.muted) return;
 
-    if (this.cloudTts.getSettings().engineMode === 'chimes_only') {
+    if (mode === 'chimes_only') {
       this.cancelBrowserSpeech();
       return;
     }
@@ -773,6 +810,7 @@ export class SpeechBridge {
       if (this.disposed) return;
       const e = rawEvent as KeyboardEvent;
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isModalDialogOpen()) return;
       if (isEditableEventTarget(e.target)) return;
 
       let command: VoiceCommand | null = null;
@@ -1006,6 +1044,14 @@ export class SpeechBridge {
       return;
     }
 
+    // Never block safety_pause on an uncached cloud network fetch: play instantly if memory-cached,
+    // otherwise abort in-flight cloud speech and fall back immediately to local OS TTS.
+    if (cue.priority === 'safety_pause' && !this.cloudTts.hasMemoryCached(cue.text)) {
+      this.cloudTts.cancel();
+      this.speakBrowserUtterance(cue, cancelCurrent);
+      return;
+    }
+
     const mySeq = ++this.utteranceSeq;
     this.clearEchoTimer();
 
@@ -1097,6 +1143,8 @@ export class SpeechBridge {
 
     const mySeq = ++this.utteranceSeq;
     this.clearEchoTimer();
+    this.clearTtsTimers();
+    const hadActiveSpeech = Boolean(synth.speaking || synth.pending);
 
     if (cancelCurrent) {
       this.cloudTts.cancel();
@@ -1111,6 +1159,7 @@ export class SpeechBridge {
       this.refreshPreferredVoice();
     }
     const utterance = new UtteranceCtor(cue.text);
+    this.activeUtterance = utterance;
     if (this.preferredVoice) {
       utterance.voice = this.preferredVoice;
     }
@@ -1122,6 +1171,8 @@ export class SpeechBridge {
     const handleFinished = (): void => {
       if (settled || this.disposed || mySeq !== this.utteranceSeq) return;
       settled = true;
+      this.clearTtsTimers();
+      this.activeUtterance = null;
       this.finishBrowserCueAndDrain();
     };
 
@@ -1138,16 +1189,50 @@ export class SpeechBridge {
       true,
     );
 
-    try {
-      synth.speak(utterance);
-    } catch {
-      handleFinished();
+    const watchdogMs = Math.max(4000, cue.text.length * 140);
+    this.ttsWatchdogTimer = globalThis.setTimeout(handleFinished, watchdogMs);
+
+    if (typeof synth.pause === 'function' && typeof synth.resume === 'function') {
+      this.ttsKeepaliveTimer = globalThis.setInterval(() => {
+        if (this.disposed || mySeq !== this.utteranceSeq || !this.activeUtterance) {
+          this.clearTtsTimers();
+          return;
+        }
+        try {
+          if (synth.speaking) {
+            synth.pause();
+            synth.resume();
+          }
+        } catch {
+          // Ignore browser keepalive errors.
+        }
+      }, 10_000);
+    }
+
+    const startSpeak = (): void => {
+      if (settled || this.disposed || mySeq !== this.utteranceSeq) return;
+      try {
+        synth.speak(utterance);
+      } catch {
+        handleFinished();
+      }
+    };
+
+    if (cancelCurrent && hadActiveSpeech) {
+      this.speakAfterCancelTimer = globalThis.setTimeout(() => {
+        this.speakAfterCancelTimer = null;
+        startSpeak();
+      }, 30);
+    } else {
+      startSpeak();
     }
   }
 
   private cancelBrowserSpeech(): void {
     this.utteranceSeq++;
     this.clearEchoTimer();
+    this.clearTtsTimers();
+    this.activeUtterance = null;
     this.cueQueue.clear();
     this.cloudTts.cancel();
 
@@ -1171,6 +1256,21 @@ export class SpeechBridge {
         },
         true,
       );
+    }
+  }
+
+  private clearTtsTimers(): void {
+    if (this.ttsKeepaliveTimer !== null) {
+      globalThis.clearInterval(this.ttsKeepaliveTimer);
+      this.ttsKeepaliveTimer = null;
+    }
+    if (this.ttsWatchdogTimer !== null) {
+      globalThis.clearTimeout(this.ttsWatchdogTimer);
+      this.ttsWatchdogTimer = null;
+    }
+    if (this.speakAfterCancelTimer !== null) {
+      globalThis.clearTimeout(this.speakAfterCancelTimer);
+      this.speakAfterCancelTimer = null;
     }
   }
 

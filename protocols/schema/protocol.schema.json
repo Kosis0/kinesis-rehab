@@ -61,7 +61,7 @@
       "minItems": 1,
       "items": {
         "type": "string",
-        "enum": ["PSFS", "QuickDASH", "KOOS_JR", "NDI"]
+        "enum": ["PSFS", "QuickDASH", "KOOS-JR", "NDI"]
       }
     },
     "primary_joint": {
@@ -69,12 +69,49 @@
       "additionalProperties": false,
       "required": ["proximal", "vertex", "distal", "projection"],
       "properties": {
-        "proximal": { "type": "string", "minLength": 1 },
-        "vertex": { "type": "string", "minLength": 1 },
-        "distal": { "type": "string", "minLength": 1 },
+        "proximal": {
+          "type": "string",
+          "enum": [
+            "nose", "left_ear", "right_ear",
+            "left_shoulder", "right_shoulder",
+            "left_elbow", "right_elbow",
+            "left_wrist", "right_wrist",
+            "left_hip", "right_hip",
+            "left_knee", "right_knee",
+            "left_ankle", "right_ankle"
+          ]
+        },
+        "vertex": {
+          "type": "string",
+          "enum": [
+            "nose", "left_ear", "right_ear",
+            "left_shoulder", "right_shoulder",
+            "left_elbow", "right_elbow",
+            "left_wrist", "right_wrist",
+            "left_hip", "right_hip",
+            "left_knee", "right_knee",
+            "left_ankle", "right_ankle"
+          ]
+        },
+        "distal": {
+          "type": "string",
+          "enum": [
+            "nose", "left_ear", "right_ear",
+            "left_shoulder", "right_shoulder",
+            "left_elbow", "right_elbow",
+            "left_wrist", "right_wrist",
+            "left_hip", "right_hip",
+            "left_knee", "right_knee",
+            "left_ankle", "right_ankle"
+          ]
+        },
         "projection": {
           "type": "string",
           "enum": ["coronal_xy", "sagittal_zy", "transverse_xz", "full_3d"]
+        },
+        "angle_mode": {
+          "type": "string",
+          "enum": ["interior", "deviation_from_straight", "craniovertebral"]
         }
       }
     },
@@ -93,11 +130,11 @@
         "target_eccentric_s"
       ],
       "properties": {
-        "rest_max_deg": { "type": "number", "minimum": 0 },
-        "entry_deg": { "type": "number", "minimum": 0 },
-        "target_deg": { "type": "number", "minimum": 0 },
+        "rest_max_deg": { "type": "number", "minimum": 0, "maximum": 180 },
+        "entry_deg": { "type": "number", "minimum": 0, "maximum": 180 },
+        "target_deg": { "type": "number", "minimum": 0, "maximum": 180 },
         "hold_ms": { "type": "number", "minimum": 0 },
-        "exit_deg": { "type": "number", "minimum": 0 },
+        "exit_deg": { "type": "number", "minimum": 0, "maximum": 180 },
         "min_rep_ms": { "type": "number", "minimum": 200 },
         "target_concentric_s": { "type": "number", "minimum": 0 },
         "target_eccentric_s": { "type": "number", "minimum": 0 }

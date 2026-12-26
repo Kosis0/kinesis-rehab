@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import type { VoiceCoachVerbosity } from '../audio/workoutVoiceCoach';
+import { RadialTickGauge } from '../components/ui/RadialTickGauge';
 import type { PreviewMotionKind } from '../demo/exerciseGuides';
 import { ExercisePreviewCard } from './ExercisePreviewCard';
 
@@ -58,7 +59,7 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
   return (
     <div className="pointer-events-none absolute inset-x-3 top-[max(env(safe-area-inset-top,0px),12px)] z-20 flex flex-wrap items-center justify-between gap-2">
       {/* Left: status + optional routine breadcrumb + title + set/rep counter */}
-      <div className="stage-glass pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-2 rounded-full px-3.5 py-2 sm:gap-2.5">
+      <div className="stage-glass pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-2 rounded-[14px] px-3.5 py-2 sm:gap-2.5">
         <span className="shrink-0 font-mono text-[10.5px] font-bold tracking-wider text-teal-200 uppercase">
           {statusLabel === 'PACED TIMER' ? 'PACED' : statusLabel}
         </span>
@@ -67,16 +68,16 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
           <>
             <span
               title={routineTitle ?? undefined}
-              className="shrink-0 rounded-full bg-teal-400/20 px-2 py-0.5 text-[10.5px] font-bold tracking-wide text-teal-200"
+              className="shrink-0 rounded-[7px] bg-teal-400/20 px-2 py-0.5 font-mono text-[10.5px] font-bold tracking-wide text-teal-200"
             >
               {routineBreadcrumb}
             </span>
             <span aria-hidden="true" className="hidden h-3.5 w-px bg-white/20 sm:inline-block" />
           </>
         )}
-        <span className="truncate text-xs font-bold text-white sm:text-sm">{title}</span>
+        <span className="truncate text-xs font-extrabold text-white sm:text-sm">{title}</span>
         <span aria-hidden="true" className="h-3.5 w-px bg-white/20" />
-        <span className="tabular-nums shrink-0 font-mono text-[11px] font-semibold text-teal-200 sm:text-xs">
+        <span className="tabular-nums shrink-0 font-mono text-[11px] font-bold text-teal-200 sm:text-xs">
           S{currentSet}/{totalSets} · R{repInSet}/{repsPerSet}
         </span>
       </div>
@@ -87,7 +88,7 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
           type="button"
           onClick={onCycleVoiceVerbosity}
           aria-label={`Voice coach mode: ${VOICE_VERBOSITY_LABELS[voiceVerbosity]}. Tap to change.`}
-          className={`btn-tactile stage-glass inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold transition sm:px-3.5 ${
+          className={`btn-tactile stage-glass inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[12px] px-3 text-xs font-semibold transition sm:px-3.5 ${
             voiceVerbosity === 'muted' ? 'text-amber-200' : 'text-teal-200'
           }`}
         >
@@ -101,7 +102,7 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
             onClick={onToggleMic}
             aria-pressed={micListening}
             aria-label="Toggle hands-free microphone listening"
-            className={`btn-tactile stage-glass hidden min-h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition sm:inline-flex ${
+            className={`btn-tactile stage-glass hidden min-h-11 items-center gap-1.5 rounded-[12px] px-3.5 text-xs font-semibold transition sm:inline-flex ${
               micListening ? 'text-emerald-200' : 'text-white'
             }`}
           >
@@ -127,7 +128,7 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
         <button
           type="button"
           onClick={onTogglePause}
-          className="btn-tactile stage-glass inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-white hover:brightness-110"
+          className="btn-tactile stage-glass inline-flex min-h-11 items-center gap-1.5 rounded-[12px] px-3.5 text-xs font-bold text-white hover:brightness-110"
         >
           {paused || safetyPaused ? 'Resume' : 'Pause'}
         </button>
@@ -135,7 +136,7 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
         <button
           type="button"
           onClick={onPainPause}
-          className="btn-tactile inline-flex min-h-11 items-center gap-1.5 rounded-full border border-rose-300/80 bg-[#960f2e] px-3.5 text-xs font-bold text-white shadow-sm hover:bg-[#ad1437]"
+          className="btn-tactile inline-flex min-h-11 items-center gap-1.5 rounded-[12px] border border-rose-300/80 bg-[#960f2e] px-3.5 text-xs font-extrabold text-white shadow-sm hover:bg-[#ad1437]"
         >
           <span aria-hidden="true">■</span>
           <span>I Feel Pain</span>
@@ -145,7 +146,7 @@ export const WorkoutTopBar = memo(function WorkoutTopBar({
           type="button"
           onClick={onOpenSettings}
           aria-label="Open session settings and clinician tools"
-          className="btn-tactile stage-glass inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold text-white hover:brightness-110 sm:px-3.5"
+          className="btn-tactile stage-glass inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[12px] px-3 text-xs font-semibold text-white hover:brightness-110 sm:px-3.5"
         >
           <svg viewBox="0 0 20 20" className="h-4 w-4 shrink-0" fill="none" aria-hidden="true">
             <path
@@ -230,23 +231,23 @@ export const BottomPhaseGuidePill = memo(function BottomPhaseGuidePill({
     <div className="pointer-events-none absolute inset-x-3 bottom-[max(env(safe-area-inset-bottom,0px),12px)] z-20 flex justify-center">
       <div
         role="status"
-        className={`stage-glass pointer-events-auto flex w-full max-w-2xl flex-col gap-2 rounded-3xl border px-5 py-3.5 sm:px-6 ${toneBorder}`}
+        className={`stage-glass pointer-events-auto flex w-full max-w-2xl flex-col gap-2.5 rounded-[18px] border px-4 py-3.5 sm:px-6 ${toneBorder}`}
       >
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="text-[10.5px] font-bold tracking-wider text-teal-300 uppercase">
+              <div className="font-mono text-[10.5px] font-bold tracking-[0.08em] text-teal-300 uppercase">
                 {phaseLabel}
               </div>
               {feedbackBadge && (
                 <span
-                  className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${badgeToneClass}`}
+                  className={`inline-flex items-center rounded-[7px] border px-2 py-0.5 text-[10.5px] font-semibold ${badgeToneClass}`}
                 >
                   {feedbackBadge.text}
                 </span>
               )}
             </div>
-            <div className="truncate text-base font-bold text-white sm:text-lg">
+            <div className="mt-0.5 truncate text-[15px] font-extrabold text-white sm:text-lg">
               {instruction}
             </div>
           </div>
@@ -268,7 +269,7 @@ export const BottomPhaseGuidePill = memo(function BottomPhaseGuidePill({
           ) : null}
         </div>
 
-        <div className="h-2 w-full overflow-hidden rounded-full bg-white/15">
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
           <div
             className={`h-full rounded-full transition-[width] duration-150 ${barColor}`}
             style={{ width: `${Math.round(clamped * 100)}%` }}
@@ -305,10 +306,6 @@ export const BetweenSetRestOverlay = memo(function BetweenSetRestOverlay({
   onFinishEarly,
 }: BetweenSetRestOverlayProps) {
   const secs = Math.max(0, Math.ceil(restRemainingS));
-  const frac = restDurationS > 0 ? Math.max(0, Math.min(1, restRemainingS / restDurationS)) : 0;
-  const r = 52;
-  const circumference = 2 * Math.PI * r;
-  const dashOffset = circumference * (1 - frac);
 
   return (
     <div
@@ -316,43 +313,29 @@ export const BetweenSetRestOverlay = memo(function BetweenSetRestOverlay({
       aria-label="Rest between sets"
       className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/76 p-6"
     >
-      <div className="surface-card w-full max-w-sm rounded-[28px] p-7 text-center">
-        <div className="text-[11px] font-bold tracking-wider text-[var(--accent-ink)] uppercase">
+      <div className="surface-card w-full max-w-sm rounded-[22px] p-6 text-center">
+        <div className="font-mono text-[10.5px] font-bold tracking-[0.08em] text-[var(--accent-ink)] uppercase">
           Set {completedSet} of {totalSets} Complete
         </div>
-        <h2 className="mt-1.5 text-2xl font-bold tracking-[-0.03em] text-[var(--ink-primary)]">
+        <h2 className="mt-1.5 text-2xl font-extrabold tracking-[-0.03em] text-[var(--ink-primary)]">
           Take a Calm Breath
         </h2>
 
-        <div className="relative mx-auto my-5 flex h-32 w-32 items-center justify-center">
-          <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90" aria-hidden="true">
-            <circle
-              cx="60"
-              cy="60"
-              r={r}
-              fill="none"
-              stroke="var(--surface-well)"
-              strokeWidth="8"
-            />
-            <circle
-              cx="60"
-              cy="60"
-              r={r}
-              fill="none"
-              stroke="var(--accent-bright)"
-              strokeWidth="8"
-              strokeLinecap="round"
-              strokeDasharray={circumference}
-              strokeDashoffset={dashOffset}
-            />
-          </svg>
-          <span className="tabular-nums absolute font-mono text-4xl font-bold text-[var(--ink-primary)]">
-            {secs}s
-          </span>
+        <div className="my-5 flex justify-center">
+          <RadialTickGauge
+            variant="ring"
+            size="lg"
+            value={restRemainingS}
+            max={Math.max(1, restDurationS)}
+            tickCount={36}
+            valueText={`${secs}s`}
+            label="REST"
+            ariaLabel={`${secs} seconds remaining in rest`}
+          />
         </div>
 
         {krSummary && (
-          <p className="mb-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5 text-xs font-medium leading-relaxed text-[var(--accent-ink)]">
+          <p className="mb-3 rounded-[14px] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5 text-xs font-medium leading-relaxed text-[var(--accent-ink)]">
             {krSummary}
           </p>
         )}
@@ -361,18 +344,18 @@ export const BetweenSetRestOverlay = memo(function BetweenSetRestOverlay({
           Up next: Set {nextSet} of {totalSets}
         </p>
 
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
           <button
             type="button"
             onClick={onSkipRest}
-            className="btn-tactile inline-flex min-h-12 items-center justify-center rounded-full bg-[var(--accent)] px-6 text-sm font-bold text-white hover:bg-[var(--accent-hover)]"
+            className="btn-tactile btn-primary-swiss inline-flex min-h-12 items-center justify-center rounded-[12px] px-6 text-sm font-bold"
           >
             Skip Rest
           </button>
           <button
             type="button"
             onClick={onFinishEarly}
-            className="btn-tactile inline-flex min-h-12 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-5 text-sm font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-well)]"
+            className="btn-tactile inline-flex min-h-12 items-center justify-center rounded-[12px] border border-[var(--border-strong)] bg-[var(--surface-card)] px-5 text-sm font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-well)]"
           >
             Finish Early
           </button>

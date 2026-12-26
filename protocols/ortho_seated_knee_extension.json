@@ -7,13 +7,13 @@
   "modality": "full_body",
   "required_plane": "sagittal",
   "coding": {
-    "loinc": "41347-6",
-    "snomed_body_site": "36701003",
+    "loinc": "41377-3",
+    "snomed_body_site": "72696002",
     "ucum_unit": "deg"
   },
   "mdc95": 4.5,
   "recommended_proms": [
-    "KOOS_JR",
+    "KOOS-JR",
     "PSFS"
   ],
   "primary_joint": {

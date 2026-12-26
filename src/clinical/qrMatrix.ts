@@ -88,7 +88,10 @@ function chooseSpec(byteLen: number): VersionSpec {
     const capacityBytes = Math.floor((spec.dataBytes * 8 - headerBits) / 8);
     if (byteLen <= capacityBytes) return spec;
   }
-  return VERSION_SPECS[VERSION_SPECS.length - 1]!;
+  const maxSpec = VERSION_SPECS[VERSION_SPECS.length - 1]!;
+  const maxHeaderBits = maxSpec.version >= 10 ? 20 : 12;
+  const maxCap = Math.floor((maxSpec.dataBytes * 8 - maxHeaderBits) / 8);
+  throw new Error(`QR payload too large (${byteLen} bytes > max ${maxCap} bytes).`);
 }
 
 function buildCodewords(bytes: Uint8Array, spec: VersionSpec): Uint8Array {
@@ -210,31 +213,36 @@ function formatBitsForMask(mask: number): number {
 
 function writeFormat(modules: boolean[][], isFunc: boolean[][], size: number, mask: number): void {
   const bits = formatBitsForMask(mask);
+  const bitAt = (i: number): boolean => ((bits >>> i) & 1) === 1;
+
+  // ISO/IEC 18004 Copy 1 around top-left finder pattern using [row][col] coordinates:
+  // b0..b5 -> (0..5, 8); b6 -> (7, 8); b7 -> (8, 8); b8 -> (8, 7); b9..b14 -> (8, 5..0).
   for (let i = 0; i <= 5; i += 1) {
-    const bit = ((bits >>> i) & 1) === 1;
-    modules[8]![i] = bit;
-    isFunc[8]![i] = true;
+    modules[i]![8] = bitAt(i);
+    isFunc[i]![8] = true;
   }
-  modules[8]![7] = ((bits >>> 6) & 1) === 1;
-  isFunc[8]![7] = true;
-  modules[8]![8] = ((bits >>> 7) & 1) === 1;
-  isFunc[8]![8] = true;
-  modules[7]![8] = ((bits >>> 8) & 1) === 1;
+  modules[7]![8] = bitAt(6);
   isFunc[7]![8] = true;
+  modules[8]![8] = bitAt(7);
+  isFunc[8]![8] = true;
+  modules[8]![7] = bitAt(8);
+  isFunc[8]![7] = true;
   for (let i = 9; i < 15; i += 1) {
-    modules[14 - i]![8] = ((bits >>> i) & 1) === 1;
-    isFunc[14 - i]![8] = true;
+    modules[8]![14 - i] = bitAt(i);
+    isFunc[8]![14 - i] = true;
   }
 
+  // ISO/IEC 18004 Copy 2:
+  // b0..b7 -> (8, size-1..size-8); b8..b14 -> (size-7..size-1, 8).
   for (let i = 0; i < 8; i += 1) {
-    modules[size - 1 - i]![8] = ((bits >>> i) & 1) === 1;
-    isFunc[size - 1 - i]![8] = true;
+    modules[8]![size - 1 - i] = bitAt(i);
+    isFunc[8]![size - 1 - i] = true;
   }
   for (let i = 8; i < 15; i += 1) {
-    modules[8]![size - 15 + i] = ((bits >>> i) & 1) === 1;
-    isFunc[8]![size - 15 + i] = true;
+    modules[size - 15 + i]![8] = bitAt(i);
+    isFunc[size - 15 + i]![8] = true;
   }
-  // Dark module
+  // Fixed dark module at (4*version + 9, 8) = (size - 8, 8).
   modules[size - 8]![8] = true;
   isFunc[size - 8]![8] = true;
 }

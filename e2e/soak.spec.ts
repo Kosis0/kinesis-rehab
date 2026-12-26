@@ -28,10 +28,21 @@ test('Virtual Preview live canvas soak stays leak-free with zero runtime errors'
   const canvas = page.locator('canvas[aria-label*="tracking overlay"]');
   await expect(canvas).toBeVisible();
 
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable');
+  const getHeapUsedBytes = async () => {
+    const { metrics } = await cdp.send('Performance.getMetrics');
+    return metrics.find((m) => m.name === 'JSHeapUsedSize')?.value ?? 0;
+  };
+
   const initialDomCount = await page.evaluate(() => document.querySelectorAll('*').length);
+  const initialHeapBytes = await getHeapUsedBytes();
   await page.waitForTimeout(Math.max(2000, SOAK_DURATION_MS));
   const finalDomCount = await page.evaluate(() => document.querySelectorAll('*').length);
+  const finalHeapBytes = await getHeapUsedBytes();
 
+  const heapDeltaMb = (finalHeapBytes - initialHeapBytes) / (1024 * 1024);
   expect(Math.abs(finalDomCount - initialDomCount)).toBeLessThan(80);
+  expect(heapDeltaMb).toBeLessThan(40);
   expect(errors).toEqual([]);
 });

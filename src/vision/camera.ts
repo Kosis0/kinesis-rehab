@@ -226,7 +226,8 @@ export function startVideoFrameLoop(
       handle = rvfcVideo.requestVideoFrameCallback(tick);
       if (video.readyState < 2) return;
       const mediaTime = metadata?.mediaTime;
-      if (mediaTime !== undefined) {
+      // Safari can report mediaTime === 0 repeatedly on live camera streams.
+      if (mediaTime !== undefined && mediaTime > 0) {
         if (mediaTime === lastMediaTime) return;
         lastMediaTime = mediaTime;
       }

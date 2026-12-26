@@ -187,7 +187,11 @@ export function MovementLab({
 
     return () => {
       sessionRef.current = null;
-      sess.free();
+      try {
+        sess.free();
+      } catch {
+        // Ignore already-freed WASM handle during unmount.
+      }
     };
   }, [wasm, protocol, resetNonce]);
 
@@ -954,7 +958,7 @@ export function MovementLab({
           </span>
         </div>
         {reps.length === 0 ? (
-          <p className="py-4 text-center text-xs text-stone-500">
+          <p className="py-4 text-center text-xs text-stone-300">
             Complete a repetition (wait ~6 s in Auto-Play or raise, hold, and lower in Manual
             Puppet) to inspect full clinical metrics.
           </p>

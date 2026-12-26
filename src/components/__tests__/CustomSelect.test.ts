@@ -1,6 +1,11 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import {
+  findTypeaheadOptionIndex,
+  moveActiveOptionIndex,
+  type CustomSelectOption,
+} from '../CustomSelect';
 
 function collectTsxFiles(dir: string): string[] {
   const out: string[] = [];
@@ -32,5 +37,26 @@ describe('CustomSelect adoption across app', () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it('supports keyboard Arrow/wrap skipping disabled items and type-ahead search', () => {
+    const options: CustomSelectOption[] = [
+      { value: 'a', label: 'Alpha' },
+      { value: 'b', label: 'Beta', disabled: true },
+      { value: 'c', label: 'Cervical Reset' },
+      { value: 'd', label: 'Deltoid Raise' },
+    ];
+    expect(moveActiveOptionIndex(options, 0, 1)).toBe(2);
+    expect(moveActiveOptionIndex(options, 2, -1)).toBe(0);
+    expect(moveActiveOptionIndex(options, 3, 1)).toBe(0);
+    expect(findTypeaheadOptionIndex(options, 0, 'c')).toBe(2);
+    expect(findTypeaheadOptionIndex(options, 0, 'de')).toBe(3);
+    expect(findTypeaheadOptionIndex(options, 0, 'b')).toBe(-1);
+  });
+
+  it('gates the portaled mobile <dialog> on open && isCompact so desktop optionRefs are never overwritten', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/components/CustomSelect.tsx'), 'utf8');
+    expect(src).toMatch(/\{open\s*&&\s*isCompact\s*&&\s*typeof document !== 'undefined'\s*&&\s*createPortal/);
+    expect(src).toContain('tabIndex={idx === activeIndex ? 0 : -1}');
   });
 });

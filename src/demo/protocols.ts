@@ -27,8 +27,12 @@ export const LAB_PROTOCOL_IDS = [
   'ortho_hip_abduction',
 ] as const;
 
+export function findProtocolOrNull(id: string): LoadedProtocol | null {
+  return ALL_PROTOCOLS.find((p) => p.id === id) ?? null;
+}
+
 export function findProtocol(id: string): LoadedProtocol {
-  const found = ALL_PROTOCOLS.find((p) => p.id === id);
+  const found = findProtocolOrNull(id);
   if (found) return found;
   const fallback = ALL_PROTOCOLS[0];
   if (!fallback) {

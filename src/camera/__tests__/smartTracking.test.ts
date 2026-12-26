@@ -913,7 +913,7 @@ describe('FineMotorRepBridge', () => {
     expect(t8.completedRep).toBe(true);
   });
 
-  it('also completes opposition rep on 4 new tap_count even if sequence taps are lower', () => {
+  it('does not falsely complete an opposition rep from out-of-order taps alone', () => {
     const bridge = new FineMotorRepBridge();
 
     expect(
@@ -929,6 +929,14 @@ describe('FineMotorRepBridge', () => {
         'hand_thumb_opposition',
         makeHandResult({ tapCount: 4, correctSequenceTaps: 2 }),
         800,
+      ).completedRep,
+    ).toBe(false);
+
+    expect(
+      bridge.update(
+        'hand_thumb_opposition',
+        makeHandResult({ tapCount: 6, correctSequenceTaps: 4 }),
+        1200,
       ).completedRep,
     ).toBe(true);
   });
@@ -1098,7 +1106,11 @@ describe('evaluateSmartFramingReadiness', () => {
       rHip: { visibility: 0.1 },
       readiness: { lighting_ok: true, framing_ok: false, distance_ok: false },
     });
-    const offCenterRes = evaluateSmartFramingReadiness('full_body', offCenterSeated, 'seated_desk');
+    const offCenterMirrored = evaluateSmartFramingReadiness('full_body', offCenterSeated, 'seated_desk', undefined, true);
+    expect(offCenterMirrored.isReady).toBe(false);
+    expect(offCenterMirrored.guidanceText.toLowerCase()).toContain('left');
+
+    const offCenterRes = evaluateSmartFramingReadiness('full_body', offCenterSeated, 'seated_desk', undefined, false);
     expect(offCenterRes.isReady).toBe(false);
     expect(offCenterRes.guidanceText.toLowerCase()).toContain('right');
   });

@@ -104,9 +104,48 @@ function makeFakeJwt(sub: string, email: string): string {
   return `${header}.${payload}.fakesig`;
 }
 
+function decodeJwtSub(authHeader: string | undefined): string | null {
+  if (!authHeader || !/^Bearer\s+/i.test(authHeader)) return null;
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as {
+      sub?: unknown;
+      exp?: unknown;
+    };
+    if (typeof payload.sub !== 'string' || !payload.sub) return null;
+    if (typeof payload.exp === 'number' && payload.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return payload.sub;
+  } catch {
+    return null;
+  }
+}
+
+function upsertByKey(
+  existing: Array<Record<string, unknown>>,
+  incoming: Array<Record<string, unknown>>,
+  keyField: string,
+): Array<Record<string, unknown>> {
+  const byKey = new Map<string, Record<string, unknown>>();
+  for (const row of existing) {
+    const k = String(row[keyField] ?? '');
+    if (k) byKey.set(k, row);
+  }
+  for (const row of incoming) {
+    const k = String(row[keyField] ?? '');
+    if (k) {
+      byKey.set(k, { ...(byKey.get(k) ?? {}), ...row });
+    }
+  }
+  return [...byKey.values()];
+}
+
 /**
- * Intercepts all Supabase Auth & PostgREST calls in memory so Playwright tests stay
- * fast, deterministic, and strictly zero-external-network while exercising the real SDK.
+ * Intercepts all Supabase Auth, PostgREST & Edge Function calls in memory so Playwright tests
+ * stay fast, deterministic, and isolated from external services while exercising the real SDK.
  */
 export async function attachMockSupabase(page: Page, seed?: MockSupabaseSeed) {
   const users = new Map<
@@ -117,6 +156,7 @@ export async function attachMockSupabase(page: Page, seed?: MockSupabaseSeed) {
   const sessionsByUser = new Map<string, Array<Record<string, unknown>>>();
   const checkInsByUser = new Map<string, Array<Record<string, unknown>>>();
   const promsByUser = new Map<string, Array<Record<string, unknown>>>();
+  let deletedUserIds: string[] = [];
 
   if (seed?.email && seed.password) {
     const uid = seed.userId ?? '00000000-0000-4000-8000-000000000001';
@@ -142,6 +182,7 @@ export async function attachMockSupabase(page: Page, seed?: MockSupabaseSeed) {
     const url = new URL(req.url());
     const path = url.pathname;
     const method = req.method();
+    const headers = req.headers();
     const cors = {
       'access-control-allow-origin': '*',
       'access-control-allow-headers': '*',
@@ -156,6 +197,13 @@ export async function attachMockSupabase(page: Page, seed?: MockSupabaseSeed) {
 
     const json = (body: unknown, status = 200) =>
       route.fulfill({ status, headers: cors, body: JSON.stringify(body) });
+
+    const requireBearerUserId = (): string | null => {
+      const sub = decodeJwtSub(headers.authorization);
+      if (!sub) return null;
+      const exists = [...users.values()].some((u) => u.id === sub);
+      return exists ? sub : null;
+    };
 
     // Auth endpoints
     if (path === '/auth/v1/signup' && method === 'POST') {
@@ -224,7 +272,8 @@ export async function attachMockSupabase(page: Page, seed?: MockSupabaseSeed) {
     }
 
     if (path === '/auth/v1/user') {
-      const active = [...users.values()].find((u) => u.id === currentUserId);
+      const uid = requireBearerUserId();
+      const active = uid ? [...users.values()].find((u) => u.id === uid) : undefined;
       if (!active) return json({ message: 'Unauthorized' }, 401);
       if (method === 'PUT') {
         const body = JSON.parse(req.postData() || '{}') as { data?: { display_name?: string } };
@@ -239,55 +288,99 @@ export async function attachMockSupabase(page: Page, seed?: MockSupabaseSeed) {
       });
     }
 
-    // PostgREST endpoints
-    if (path === '/rest/v1/user_profiles') {
-      if (method === 'GET') {
-        const uid = url.searchParams.get('user_id')?.replace(/^eq\./, '') || currentUserId;
-        const row = uid ? profiles.get(uid) ?? null : null;
-        return json(req.headers().accept?.includes('vnd.pgrst.object') ? row : row ? [row] : []);
+    // Edge Functions
+    if (path === '/functions/v1/delete-account' && method === 'POST') {
+      const uid = requireBearerUserId();
+      if (!uid) return json({ error: 'Unauthorized' }, 401);
+      for (const [email, user] of users.entries()) {
+        if (user.id === uid) users.delete(email);
       }
-      if (method === 'POST') {
-        const payload = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
-        const uid = String(payload.user_id || currentUserId || '');
-        profiles.set(uid, payload);
-        return json(payload, 201);
-      }
+      profiles.delete(uid);
+      sessionsByUser.delete(uid);
+      checkInsByUser.delete(uid);
+      promsByUser.delete(uid);
+      deletedUserIds = [...deletedUserIds, uid];
+      if (currentUserId === uid) currentUserId = null;
+      return json({ deleted: true });
     }
 
-    if (path === '/rest/v1/workout_sessions') {
-      const uid = url.searchParams.get('user_id')?.replace(/^eq\./, '') || currentUserId || '';
-      if (method === 'GET') return json(sessionsByUser.get(uid) ?? []);
-      if (method === 'POST') {
-        const rows = JSON.parse(req.postData() || '[]') as Array<Record<string, unknown>>;
-        sessionsByUser.set(uid, Array.isArray(rows) ? rows : [rows]);
-        return json(rows, 201);
-      }
+    if (path === '/functions/v1/tts-synthesize' && method === 'POST') {
+      const uid = requireBearerUserId();
+      if (!uid) return json({ error: 'Unauthorized' }, 401);
+      return json({
+        audioContent: Buffer.from('mock-mp3').toString('base64'),
+        contentType: 'audio/mpeg',
+      });
     }
 
-    if (path === '/rest/v1/daily_check_ins') {
-      const uid = url.searchParams.get('user_id')?.replace(/^eq\./, '') || currentUserId || '';
-      if (method === 'GET') return json(checkInsByUser.get(uid) ?? []);
-      if (method === 'POST') {
-        const rows = JSON.parse(req.postData() || '[]') as Array<Record<string, unknown>>;
-        checkInsByUser.set(uid, Array.isArray(rows) ? rows : [rows]);
-        return json(rows, 201);
-      }
-    }
+    // PostgREST endpoints (require Authorization: Bearer)
+    if (path.startsWith('/rest/v1/')) {
+      const authUid = requireBearerUserId();
+      if (!authUid) return json({ message: 'Unauthorized' }, 401);
 
-    if (path === '/rest/v1/prom_records') {
-      const uid = url.searchParams.get('user_id')?.replace(/^eq\./, '') || currentUserId || '';
-      if (method === 'GET') return json(promsByUser.get(uid) ?? []);
-      if (method === 'POST') {
-        const rows = JSON.parse(req.postData() || '[]') as Array<Record<string, unknown>>;
-        promsByUser.set(uid, Array.isArray(rows) ? rows : [rows]);
-        return json(rows, 201);
+      const requestedUid = url.searchParams.get('user_id')?.replace(/^eq\./, '');
+      const uid = requestedUid || authUid;
+      if (uid !== authUid) return json([], method === 'GET' ? 200 : 403);
+
+      const onConflict = url.searchParams.get('on_conflict');
+      const keyField = onConflict?.includes('client_id')
+        ? 'client_id'
+        : onConflict?.includes('user_id')
+          ? 'user_id'
+          : 'client_id';
+
+      if (path === '/rest/v1/user_profiles') {
+        if (method === 'GET') {
+          const row = profiles.get(uid) ?? null;
+          return json(headers.accept?.includes('vnd.pgrst.object') ? row : row ? [row] : []);
+        }
+        if (method === 'POST' || method === 'PATCH') {
+          const payload = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
+          const row = Array.isArray(payload) ? payload[0] : payload;
+          const merged = { ...(profiles.get(uid) ?? {}), ...(row as Record<string, unknown>), user_id: uid };
+          profiles.set(uid, merged);
+          return json(merged, 201);
+        }
+      }
+
+      if (path === '/rest/v1/workout_sessions') {
+        if (method === 'GET') return json(sessionsByUser.get(uid) ?? []);
+        if (method === 'POST') {
+          const raw = JSON.parse(req.postData() || '[]');
+          const incoming = (Array.isArray(raw) ? raw : [raw]) as Array<Record<string, unknown>>;
+          const next = upsertByKey(sessionsByUser.get(uid) ?? [], incoming, keyField);
+          sessionsByUser.set(uid, next);
+          return json(incoming, 201);
+        }
+      }
+
+      if (path === '/rest/v1/daily_check_ins') {
+        if (method === 'GET') return json(checkInsByUser.get(uid) ?? []);
+        if (method === 'POST') {
+          const raw = JSON.parse(req.postData() || '[]');
+          const incoming = (Array.isArray(raw) ? raw : [raw]) as Array<Record<string, unknown>>;
+          const next = upsertByKey(checkInsByUser.get(uid) ?? [], incoming, keyField);
+          checkInsByUser.set(uid, next);
+          return json(incoming, 201);
+        }
+      }
+
+      if (path === '/rest/v1/prom_records') {
+        if (method === 'GET') return json(promsByUser.get(uid) ?? []);
+        if (method === 'POST') {
+          const raw = JSON.parse(req.postData() || '[]');
+          const incoming = (Array.isArray(raw) ? raw : [raw]) as Array<Record<string, unknown>>;
+          const next = upsertByKey(promsByUser.get(uid) ?? [], incoming, keyField);
+          promsByUser.set(uid, next);
+          return json(incoming, 201);
+        }
       }
     }
 
     return json({});
   });
 
-  return { profiles, sessionsByUser };
+  return { profiles, sessionsByUser, getDeletedUserIds: () => deletedUserIds };
 }
 
 export async function signInViaUi(page: Page, email: string, password: string) {

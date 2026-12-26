@@ -31,11 +31,12 @@ pub struct Resampler16k {
 
 impl Resampler16k {
     /// Creates a new resampler from `(input_sample_rate, channels)` to `16_000 Hz` mono.
+    /// Enforces sane audio sample-rate bounds (`8_000..=384_000 Hz`) to prevent upsampling OOM.
     pub fn new(input_sample_rate: u32, channels: u16) -> Result<Self, SpeechError> {
-        if input_sample_rate == 0 {
+        if !(8_000..=384_000).contains(&input_sample_rate) {
             return Err(SpeechError::InvalidSampleRate(input_sample_rate));
         }
-        if channels == 0 {
+        if channels == 0 || channels > 32 {
             return Err(SpeechError::InvalidChannels(channels));
         }
 

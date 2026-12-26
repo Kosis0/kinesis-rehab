@@ -109,6 +109,7 @@ export function skipFramingToActive(state: GuidedWorkoutState): GuidedWorkoutSta
 export function evaluateFramingReadiness(
   modality: VisionModality,
   output: VisionFrameOutput | null,
+  mirrored = true,
 ): { isReady: boolean; guidanceText: string } {
   if (!output) {
     return {
@@ -159,7 +160,8 @@ export function evaluateFramingReadiness(
       };
     }
     if (!readiness.framing_ok) {
-      const midX = (lSh.x + rSh.x) * 0.5;
+      const rawMidX = (lSh.x + rSh.x) * 0.5;
+      const midX = mirrored ? 1 - rawMidX : rawMidX;
       if (midX < 0.34) {
         return { isReady: false, guidanceText: 'Move slightly right to center yourself' };
       }
@@ -395,7 +397,7 @@ export function tickNoCameraPacer(
 
   const durations: Record<PacerRepPhase, number> = {
     ascending: Math.max(0.6, fsm.target_concentric_s || 2.0),
-    holding: Math.max(0.3, (fsm.hold_ms || 1200) / 1000),
+    holding: Math.max(0.3, (Number.isFinite(fsm.hold_ms) && fsm.hold_ms > 0 ? fsm.hold_ms : 1200) / 1000),
     descending: Math.max(0.6, fsm.target_eccentric_s || 2.0),
     rest: Math.max(0.3, fsm.rest_between_reps_s ?? 0.6),
   };

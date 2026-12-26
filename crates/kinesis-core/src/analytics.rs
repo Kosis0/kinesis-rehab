@@ -52,10 +52,17 @@ pub fn summarize_progression(
     sessions: &[SessionSnapshot],
     mdc95: f64,
 ) -> Option<ProgressionSummary> {
-    let n = sessions.len();
+    let mut clean: Vec<SessionSnapshot> = sessions
+        .iter()
+        .filter(|s| s.day_index.is_finite() && s.mean_rom_deg.is_finite())
+        .cloned()
+        .collect();
+    let n = clean.len();
     if n == 0 {
         return None;
     }
+    clean.sort_by(|a, b| a.day_index.total_cmp(&b.day_index));
+    let sessions = clean.as_slice();
 
     let (baseline, latest) = if n <= 2 {
         (sessions[0].mean_rom_deg, sessions[n - 1].mean_rom_deg)
@@ -95,7 +102,7 @@ pub fn summarize_progression(
         let r2 = if sxx > 1e-9 && syy > 1e-9 {
             ((sxy * sxy) / (sxx * syy)).clamp(0.0, 1.0)
         } else {
-            1.0
+            0.0
         };
 
         let mut slopes = Vec::new();

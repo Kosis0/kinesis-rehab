@@ -6,12 +6,8 @@ import {
   useState,
 } from 'react';
 import { useAccessibility } from '../accessibility/AccessibilityContext';
-import {
-  loadCloudTtsSettings,
-  type CloudTtsSettings,
-} from '../audio/cloudTtsClient';
 import { SonificationEngine } from '../audio/sonification';
-import { SpeechBridge, type VoiceProviderStatus } from '../audio/speechBridge';
+import { SpeechBridge } from '../audio/speechBridge';
 import type {
   SonificationConfig,
   SonificationMode,
@@ -30,6 +26,7 @@ import { getExerciseGuide, type ExerciseGuide } from '../demo/exerciseGuides';
 import type { DemoPersona } from '../demo/poseSynth';
 import { ALL_PROTOCOLS, findProtocol } from '../demo/protocols';
 import type { RedFlagResult, RedFlagScreen, RepSummary } from '../demo/types';
+import { useKinesisWasm } from '../demo/useKinesisWasm';
 import type { KinesisWasmModule } from '../demo/wasm';
 import {
   completeCurrentRoutineItem,
@@ -47,7 +44,6 @@ import {
   startCameraStream,
   startVideoFrameLoop,
   stopCameraStream,
-  type CameraDeviceInfo,
   type CameraError,
 } from '../vision/camera';
 import type {
@@ -110,7 +106,7 @@ import {
   type StudioModeId,
   type StudioTheme,
 } from './studioModes';
-import type { CalibrationProgressState, RomPoint } from './TelemetryRail';
+import type { CalibrationProgressState, RomPoint } from './telemetryTypes';
 import { TenFootHudOverlay } from './TenFootHudOverlay';
 import {
   createVelocityPacerState,
@@ -126,7 +122,7 @@ import {
 } from './WorkoutHudComponents';
 
 export interface LiveCameraStudioProps {
-  wasm: KinesisWasmModule | null;
+  wasm?: KinesisWasmModule | null;
   theme: StudioTheme;
   initialProtocolId?: string;
   initialMode?: StudioModeId;
@@ -253,7 +249,7 @@ function buildCompensationPillMap(protocolId: string): Record<string, string> {
 }
 
 export function LiveCameraStudio({
-  wasm,
+  wasm: wasmProp,
   theme,
   initialProtocolId,
   initialMode,
@@ -264,7 +260,11 @@ export function LiveCameraStudio({
   onSessionLogged,
   onOpenGlobalSettings,
 }: LiveCameraStudioProps) {
+  const lazyWasm = useKinesisWasm(wasmProp === undefined);
+  const wasm = wasmProp ?? lazyWasm.wasm;
   const { settings: a11y } = useAccessibility();
+  const calmMotionRef = useRef(a11y.calmMotion);
+  calmMotionRef.current = a11y.calmMotion;
   const [appSettings] = useAppSettings();
 
   const initialRoutineObj = initialRoutineId ? findWorkoutRoutine(initialRoutineId) : null;
@@ -389,8 +389,8 @@ export function LiveCameraStudio({
   });
 
   // Camera devices & errors
-  const [, setDevices] = useState<CameraDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(() => appSettings.cameraDeviceId);
+  const activeCameraDeviceRef = useRef<string>(appSettings.cameraDeviceId);
   const [cameraError, setCameraError] = useState<CameraError | null>(null);
   const [workerError, setWorkerError] = useState<VisionWorkerError | null>(null);
 
@@ -424,28 +424,32 @@ export function LiveCameraStudio({
 
   // Audio, SpeechBridge & WorkoutVoiceCoach
   const sonificationRef = useRef<SonificationEngine | null>(null);
-  if (!sonificationRef.current) {
-    sonificationRef.current = new SonificationEngine({
+  const [sonificationConfig, setSonificationConfig] = useState<SonificationConfig>({
+    enabled: true,
+    mode: 'minimal',
+    volume: 0.5,
+    baseFreqHz: 220,
+  });
+
+  useEffect(() => {
+    const engine = new SonificationEngine({
       enabled: true,
       mode: 'minimal',
       volume: 0.5,
     });
-  }
-  const [sonificationConfig, setSonificationConfig] = useState<SonificationConfig>(() =>
-    sonificationRef.current!.getConfig(),
-  );
+    sonificationRef.current = engine;
+    setSonificationConfig(engine.getConfig());
+    return () => {
+      engine.dispose();
+      if (sonificationRef.current === engine) {
+        sonificationRef.current = null;
+      }
+    };
+  }, []);
 
   const [voiceVerbosity, setVoiceVerbosity] = useState<VoiceCoachVerbosity>(() =>
     loadVoiceCoachVerbosity(),
   );
-  const [, setCloudTtsSettings] = useState<CloudTtsSettings>(() =>
-    loadCloudTtsSettings(),
-  );
-  const [, setVoiceProviderStatus] = useState<VoiceProviderStatus>(() => ({
-    engineMode: loadCloudTtsSettings().engineMode,
-    providerStatus: 'idle',
-    memoryEntries: 0,
-  }));
   const speechBridgeRef = useRef<SpeechBridge | null>(null);
   const voiceCoachRef = useRef<WorkoutVoiceCoach | null>(null);
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>({
@@ -469,6 +473,7 @@ export function LiveCameraStudio({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const redFlagDialogRef = useRef<HTMLDialogElement | null>(null);
+  const safetyDialogRef = useRef<HTMLDialogElement | null>(null);
 
   const stageSizeRef = useRef<{ width: number; height: number; dpr: number }>({
     width: 960,
@@ -567,7 +572,6 @@ export function LiveCameraStudio({
 
   const refreshDevices = useCallback(async () => {
     const list = await listVideoDevices();
-    setDevices(list);
     setSelectedDeviceId((prev) => {
       if (prev && list.some((d) => d.deviceId === prev)) return prev;
       return list[0]?.deviceId ?? '';
@@ -596,6 +600,14 @@ export function LiveCameraStudio({
     else if (!redFlagOpen && dialog.open) dialog.close();
   }, [redFlagOpen]);
 
+  const showLiveStageForDialog = workout.stage !== 'preview';
+  useEffect(() => {
+    const dialog = safetyDialogRef.current;
+    if (!dialog) return;
+    if (safetyPaused && showLiveStageForDialog && !dialog.open) dialog.showModal();
+    else if ((!safetyPaused || !showLiveStageForDialog) && dialog.open) dialog.close();
+  }, [safetyPaused, showLiveStageForDialog]);
+
   const showTempFeedbackBadge = useCallback(
     (text: string, tone: 'teal' | 'amber' | 'neutral' = 'teal', durationMs = 4500) => {
       if (badgeTimerRef.current !== null) {
@@ -621,33 +633,21 @@ export function LiveCameraStudio({
     setFineMotorProgress(0);
   }, []);
 
-  const syncVoiceProviderStatus = useCallback(() => {
-    const bridge = speechBridgeRef.current;
-    if (!bridge) return;
-    setVoiceProviderStatus(bridge.getVoiceProviderStatus());
-  }, []);
-
   const prewarmSessionVoice = useCallback(
     (targetGuide: ExerciseGuide) => {
       const bridge = speechBridgeRef.current;
       if (!bridge) return;
-      void bridge
-        .prewarmPhrases(buildPrewarmPhrases(targetGuide))
-        .then(() => {
-          setVoiceProviderStatus(bridge.getVoiceProviderStatus());
-        })
-        .catch(() => {});
+      void bridge.prewarmPhrases(buildPrewarmPhrases(targetGuide)).catch(() => {});
     },
     [],
   );
 
-  // Flush ROM sparkline snapshot & live voice status whenever the Settings drawer opens
+  // Flush ROM sparkline snapshot whenever the Settings drawer opens
   useEffect(() => {
     if (settingsOpen) {
       setRomHistory(snapshotRomHistory());
-      syncVoiceProviderStatus();
     }
-  }, [settingsOpen, snapshotRomHistory, syncVoiceProviderStatus]);
+  }, [settingsOpen, snapshotRomHistory]);
 
   const redFlagResult = useMemo<RedFlagResult | null>(() => {
     if (!wasm) return null;
@@ -663,6 +663,7 @@ export function LiveCameraStudio({
     romRingRef.current = [];
     romHeadRef.current = 0;
     romCountRef.current = 0;
+    currentSetRepsRef.current = [];
     lastFsmStateRef.current = 'idle';
     lastCompCountRef.current = 0;
     rendererStateRef.current = createOverlayRendererState();
@@ -683,7 +684,7 @@ export function LiveCameraStudio({
       setCueBanner({ text: reason, phaseLabel: 'Paused', tone: 'rose' });
       sonificationRef.current?.silence();
       sonificationRef.current?.playSafetyPause();
-      triggerHaptic('safety', { disabled: a11y.calmMotion });
+      triggerHaptic('safety', { disabled: calmMotionRef.current });
       announce(reason, 'assertive');
       voiceCoachRef.current?.speakSafetyPause(
         spokenText ?? 'Session paused for your comfort. Take a calm breath.',
@@ -765,7 +766,7 @@ export function LiveCameraStudio({
           }
 
           voiceCoachRef.current?.speakWorkoutComplete();
-          triggerHaptic('set_complete', { disabled: a11y.calmMotion });
+          triggerHaptic('set_complete', { disabled: calmMotionRef.current });
           setRoutineTransition(null);
           setRoutineTransitionCountdown(null);
           setRoutineCompleteOpen(true);
@@ -774,12 +775,12 @@ export function LiveCameraStudio({
         }
 
         voiceCoachRef.current?.speakWorkoutComplete();
-        triggerHaptic('set_complete', { disabled: a11y.calmMotion });
+        triggerHaptic('set_complete', { disabled: calmMotionRef.current });
         setCheckInOpen(true);
         announce('Workout complete — great job today.');
       } else if (res.setCompleted) {
         sonificationRef.current?.silence();
-        triggerHaptic('set_complete', { disabled: a11y.calmMotion });
+        triggerHaptic('set_complete', { disabled: calmMotionRef.current });
         const kr = buildPostSetKrSummary(
           currentSetRepsRef.current,
           workoutRef.current.repsPerSet,
@@ -880,6 +881,7 @@ export function LiveCameraStudio({
               output,
               postureModeRef.current,
               protocolRef.current.id,
+              mirroredRef.current,
             );
             if (readiness.detectedSeated !== detectedSeatedRef.current) {
               detectedSeatedRef.current = readiness.detectedSeated;
@@ -896,14 +898,15 @@ export function LiveCameraStudio({
               3000,
             );
             if (framingTick.state !== curWorkout) {
+              workoutRef.current = framingTick.state;
               setWorkout(framingTick.state);
             }
             if (framingTick.startedCountdown) {
-              triggerHaptic('tick', { disabled: a11y.calmMotion });
+              triggerHaptic('tick', { disabled: calmMotionRef.current });
               voiceCoachRef.current?.speakCountdownStart();
               announce('Great framing — starting in 3, 2, 1.');
             } else if (framingTick.completedCountdown) {
-              triggerHaptic('set_complete', { disabled: a11y.calmMotion });
+              triggerHaptic('set_complete', { disabled: calmMotionRef.current });
               sonificationRef.current?.playCalibrationDone();
               setCueBanner({
                 text: curGuide.phaseCues.ascent,
@@ -965,21 +968,27 @@ export function LiveCameraStudio({
             hasDiscreteEvent = true;
             rendererStateRef.current.repPulseStartMs = now;
             currentSetRepsRef.current.push(output.completedRep);
-            setReps((prev) => [...prev.slice(-29), output.completedRep!]);
+            setReps((prev) =>
+              prev.length >= 500 ? [...prev.slice(-499), output.completedRep!] : [...prev, output.completedRep!],
+            );
             sonificationRef.current?.playRepComplete();
-            triggerHaptic('rep', { disabled: a11y.calmMotion });
+            triggerHaptic('rep', { disabled: calmMotionRef.current });
 
             const eccentricCollapse = output.completedRep.trajectory_quality.eccentric_collapse;
             const repResult = recordCompletedRep(curWorkout);
+            workoutRef.current = repResult.state;
             setWorkout(repResult.state);
 
-            voiceCoachRef.current?.onRepCompleted({
-              repInSet: repResult.state.stage === 'rest' ? curWorkout.repsPerSet : repResult.state.repInSet,
-              repsPerSet: curWorkout.repsPerSet,
-              setIndex: curWorkout.currentSet,
-              totalSets: curWorkout.totalSets,
-              eccentricCollapse,
-            });
+            if (!repResult.workoutCompleted) {
+              voiceCoachRef.current?.onRepCompleted({
+                repInSet: repResult.state.stage === 'rest' ? curWorkout.repsPerSet : repResult.state.repInSet,
+                repsPerSet: curWorkout.repsPerSet,
+                setIndex: curWorkout.currentSet,
+                totalSets: curWorkout.totalSets,
+                eccentricCollapse,
+                isFinalExercise: false,
+              });
+            }
 
             if (repResult.setCompleted || repResult.workoutCompleted) {
               handleSetCompletedOrWorkoutDone({
@@ -1020,18 +1029,22 @@ export function LiveCameraStudio({
               hasDiscreteEvent = true;
               rendererStateRef.current.repPulseStartMs = now;
               sonificationRef.current?.playRepComplete();
-              triggerHaptic('rep', { disabled: a11y.calmMotion });
+              triggerHaptic('rep', { disabled: calmMotionRef.current });
               const repResult = recordCompletedRep(curWorkout);
+              workoutRef.current = repResult.state;
               setWorkout(repResult.state);
-              voiceCoachRef.current?.onRepCompleted({
-                repInSet:
-                  repResult.state.stage === 'rest'
-                    ? curWorkout.repsPerSet
-                    : repResult.state.repInSet,
-                repsPerSet: curWorkout.repsPerSet,
-                setIndex: curWorkout.currentSet,
-                totalSets: curWorkout.totalSets,
-              });
+              if (!repResult.workoutCompleted) {
+                voiceCoachRef.current?.onRepCompleted({
+                  repInSet:
+                    repResult.state.stage === 'rest'
+                      ? curWorkout.repsPerSet
+                      : repResult.state.repInSet,
+                  repsPerSet: curWorkout.repsPerSet,
+                  setIndex: curWorkout.currentSet,
+                  totalSets: curWorkout.totalSets,
+                  isFinalExercise: false,
+                });
+              }
               if (repResult.setCompleted || repResult.workoutCompleted) {
                 handleSetCompletedOrWorkoutDone({
                   setCompleted: repResult.setCompleted,
@@ -1367,8 +1380,10 @@ export function LiveCameraStudio({
       try {
         const mobile = isMobileRuntime();
         const isHandMode = studioModeRef.current === 'fine_motor';
+        const chosenDeviceId = deviceIdOverride ?? (selectedDeviceId || undefined);
+        activeCameraDeviceRef.current = chosenDeviceId ?? '';
         const stream = await startCameraStream({
-          deviceId: deviceIdOverride ?? (selectedDeviceId || undefined),
+          deviceId: chosenDeviceId,
           width: mobile ? (isHandMode ? 480 : 640) : 1280,
           height: mobile ? (isHandMode ? 360 : 480) : 720,
           frameRate: 30,
@@ -1675,28 +1690,22 @@ export function LiveCameraStudio({
       setRoutineTransition(null);
       setRoutineTransitionCountdown(null);
       setRoutineCompleteOpen(false);
+      stopCameraTracks();
+      disposeVisionClient();
+      setStageMode('standby');
       setStudioMode(nextMode);
       setProtocolId(nextProto.id);
       setActiveSide(nextSide);
       setTargetRomOverride(null);
       setSafetyPaused(false);
       clearTelemetryState();
-      setWorkout(createInitialWorkoutState(readInitialVolumeForProtocol(nextProto.id)));
+      const nextWorkout = createInitialWorkoutState(readInitialVolumeForProtocol(nextProto.id));
+      workoutRef.current = nextWorkout;
+      setWorkout(nextWorkout);
       setCueBanner({ text: nextGuide.phaseCues.setup, phaseLabel: 'Ready', tone: 'neutral' });
-
-      if (visionClientRef.current) {
-        visionClientRef.current.setInferenceWidth(getPreferredCaptureWidth(nextMode, 0));
-        visionClientRef.current.setProtocol(
-          nextProto.raw,
-          nextMode,
-          nextSide,
-          null,
-          enableGesturesRef.current,
-        );
-      }
       announce(`Selected ${nextGuide.plainTitle}.`);
     },
-    [announce, clearTelemetryState],
+    [announce, clearTelemetryState, disposeVisionClient, stopCameraTracks],
   );
 
   const handleChangeVoiceVerbosity = useCallback((next: VoiceCoachVerbosity) => {
@@ -1862,8 +1871,6 @@ export function LiveCameraStudio({
     voiceCoachRef.current = new WorkoutVoiceCoach(bridge, {
       verbosity: loadVoiceCoachVerbosity(),
     });
-    setCloudTtsSettings(bridge.getCloudTtsSettings());
-    setVoiceProviderStatus(bridge.getVoiceProviderStatus());
     setSpeechStatus(bridge.getStatus());
     void bridge.refreshStatus();
     const detachHotkeys = bridge.attachHotkeys(window);
@@ -1884,34 +1891,33 @@ export function LiveCameraStudio({
     return () => {
       stopCameraTracks();
       disposeVisionClient();
-      sonificationRef.current?.dispose();
     };
   }, [disposeVisionClient, stopCameraTracks]);
 
-  // Between-Set Rest Countdown Timer
+  // Between-Set Rest Countdown Timer (clamped dtS & side effects kept outside state updater)
   useEffect(() => {
     if (workout.stage !== 'rest' || paused) return;
     let lastMs = performance.now();
     const timer = window.setInterval(() => {
       const now = performance.now();
-      const dtS = (now - lastMs) / 1000;
+      const dtS = Math.min(0.25, Math.max(0, (now - lastMs) / 1000));
       lastMs = now;
-      setWorkout((prev) => {
-        const tick = tickRestTimer(prev, dtS);
-        if (tick.tenSecWarning) {
-          voiceCoachRef.current?.speakRestTenSecondsLeft(prev.currentSet + 1);
-        }
-        if (tick.restFinished) {
-          voiceCoachRef.current?.resetSet();
-          voiceCoachRef.current?.onPhaseChange('ascending', 0, guideRef.current.phaseCues);
-          setCueBanner({
-            text: guideRef.current.phaseCues.ascent,
-            phaseLabel: 'Lift',
-            tone: 'teal',
-          });
-        }
-        return tick.state;
-      });
+      const prev = workoutRef.current;
+      const tick = tickRestTimer(prev, dtS);
+      workoutRef.current = tick.state;
+      setWorkout(tick.state);
+      if (tick.tenSecWarning) {
+        voiceCoachRef.current?.speakRestTenSecondsLeft(prev.currentSet + 1);
+      }
+      if (tick.restFinished) {
+        voiceCoachRef.current?.resetSet();
+        voiceCoachRef.current?.onPhaseChange('ascending', 0, guideRef.current.phaseCues);
+        setCueBanner({
+          text: guideRef.current.phaseCues.ascent,
+          phaseLabel: 'Lift',
+          tone: 'teal',
+        });
+      }
     }, 100);
     return () => window.clearInterval(timer);
   }, [workout.stage, paused]);
@@ -1936,21 +1942,25 @@ export function LiveCameraStudio({
     let lastMs = performance.now();
     const timer = window.setInterval(() => {
       const now = performance.now();
-      const dtS = (now - lastMs) / 1000;
+      const dtS = Math.min(0.25, Math.max(0, (now - lastMs) / 1000));
       lastMs = now;
       const cur = workoutRef.current;
       const res = tickNoCameraPacer(cur, dtS, protocolRef.current.meta.fsm);
+      workoutRef.current = res.state;
       setWorkout(res.state);
 
       if (res.repCompleted) {
         sonificationRef.current?.playRepComplete();
-        triggerHaptic('rep', { disabled: a11y.calmMotion });
-        voiceCoachRef.current?.onRepCompleted({
-          repInSet: res.state.stage === 'rest' ? cur.repsPerSet : res.state.repInSet,
-          repsPerSet: cur.repsPerSet,
-          setIndex: cur.currentSet,
-          totalSets: cur.totalSets,
-        });
+        triggerHaptic('rep', { disabled: calmMotionRef.current });
+        if (!res.workoutCompleted) {
+          voiceCoachRef.current?.onRepCompleted({
+            repInSet: res.state.stage === 'rest' ? cur.repsPerSet : res.state.repInSet,
+            repsPerSet: cur.repsPerSet,
+            setIndex: cur.currentSet,
+            totalSets: cur.totalSets,
+            isFinalExercise: false,
+          });
+        }
         if (res.setCompleted || res.workoutCompleted) {
           handleSetCompletedOrWorkoutDone({
             setCompleted: res.setCompleted,
@@ -2093,18 +2103,12 @@ export function LiveCameraStudio({
   }, [appSettings.voiceVerbosity]);
 
   useEffect(() => {
-    setCloudTtsSettings((prev) => ({
-      ...prev,
-      engineMode: appSettings.voiceEngineMode,
-      voiceId: appSettings.neuralVoiceId,
-    }));
     const bridge = speechBridgeRef.current;
     if (bridge) {
       bridge.updateCloudTtsSettings({
         engineMode: appSettings.voiceEngineMode,
         voiceId: appSettings.neuralVoiceId,
       });
-      setVoiceProviderStatus(bridge.getVoiceProviderStatus());
     }
   }, [appSettings.voiceEngineMode, appSettings.neuralVoiceId]);
 
@@ -2124,8 +2128,12 @@ export function LiveCameraStudio({
   }, [appSettings.trackingHardware]);
 
   useEffect(() => {
-    setSelectedDeviceId(appSettings.cameraDeviceId);
-  }, [appSettings.cameraDeviceId]);
+    const nextDevice = appSettings.cameraDeviceId;
+    setSelectedDeviceId(nextDevice);
+    if (stageModeRef.current === 'camera' && nextDevice !== activeCameraDeviceRef.current) {
+      void startCamera(nextDevice || undefined);
+    }
+  }, [appSettings.cameraDeviceId, startCamera]);
 
   // Honor 1-click launch intents from TodayHomeView / VirtualPatientStudio
   useEffect(() => {
@@ -2331,28 +2339,28 @@ export function LiveCameraStudio({
         {assertiveAnnouncement}
       </div>
 
-      {/* STAGE 1: PREVIEW / READY STAGE (Mobile-first: animation above fold, PC: 2-column side-by-side) */}
+      {/* STAGE 1: PREVIEW / READY STAGE (Mobile-first: animation above fold, PC: 2-column Swiss stage) */}
       {workout.stage === 'preview' && (
-        <section className="hero-stage-card rounded-[28px] p-4 sm:p-7 lg:p-8">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 sm:mb-5">
-            <p className="text-xs font-semibold text-[var(--ink-secondary)]">
+        <section className="studio-card rounded-[22px] p-4 sm:p-6 lg:p-7">
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3 sm:mb-5 sm:pb-4">
+            <span className="inline-flex items-center rounded-[7px] bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-[10.5px] font-bold tracking-[0.04em] text-[var(--accent-ink)] uppercase">
               {activeRoutine ? `${activeRoutine.title} · ` : ''}
-              {workout.totalSets} sets × {workout.repsPerSet} reps · ~
+              {workout.totalSets}×{workout.repsPerSet} reps · ~
               {activeRoutine ? activeRoutine.estimatedMinutes : guide.estimatedMinutes} min
-            </p>
+            </span>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => setRedFlagOpen(true)}
-                className="btn-tactile inline-flex min-h-11 items-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-well)] px-3.5 text-xs font-semibold text-[var(--ink-primary)] hover:border-[var(--border-strong)] sm:px-4"
+                className="btn-tactile inline-flex min-h-10 items-center rounded-[10px] border border-[var(--border-hairline)] bg-[var(--surface-well)] px-3 text-xs font-semibold text-[var(--ink-primary)] hover:border-[var(--border-strong)] sm:px-3.5"
               >
                 Safety Check
               </button>
               <button
                 type="button"
                 onClick={() => setPickerOpen(true)}
-                className="btn-tactile inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-3.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)] sm:px-4"
+                className="btn-tactile inline-flex min-h-10 items-center gap-2 rounded-[10px] border border-[var(--border-strong)] bg-[var(--surface-card)] px-3 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)] sm:px-3.5"
               >
                 Switch Exercise
               </button>
@@ -2361,13 +2369,13 @@ export function LiveCameraStudio({
                   type="button"
                   onClick={onOpenGlobalSettings}
                   aria-label="Open display and comfort settings"
-                  className="btn-tactile flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-card)] text-[var(--ink-primary)] hover:border-[var(--border-strong)] lg:hidden"
+                  className="btn-tactile flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-[var(--border-hairline)] bg-[var(--surface-card)] text-[var(--ink-primary)] hover:border-[var(--border-strong)] lg:hidden"
                 >
-                  <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" className="h-[19px] w-[19px]" fill="none" aria-hidden="true">
                     <path
                       d="M10 12.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2Z"
                       stroke="currentColor"
-                      strokeWidth="1.6"
+                      strokeWidth="1.65"
                     />
                     <path
                       d="M16.2 10a6.2 6.2 0 0 0-.1-1l1.5-1.2-1.4-2.4-1.8.6a6 6 0 0 0-1.7-1L12.3 3H9.7l-.4 2a6 6 0 0 0-1.7 1l-1.8-.6-1.4 2.4L5.9 9a6.2 6.2 0 0 0 0 2l-1.5 1.2 1.4 2.4 1.8-.6a6 6 0 0 0 1.7 1l.4 2h2.6l.4-2a6 6 0 0 0 1.7-1l1.8.6 1.4-2.4-1.5-1.2a6.2 6.2 0 0 0 .1-1Z"
@@ -2381,22 +2389,22 @@ export function LiveCameraStudio({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 items-center gap-5 lg:grid-cols-[minmax(0,1fr)_410px] lg:gap-8">
+          <div className="grid grid-cols-1 items-center gap-4 lg:grid-cols-[minmax(0,1fr)_416px] lg:gap-8">
             <div className="order-last space-y-4 lg:order-first lg:space-y-5">
               <div>
-                <h1 className="text-[1.7rem] leading-[1.1] font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-4xl">
+                <h1 className="text-[1.6rem] leading-[1.1] font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-3xl lg:text-[2.15rem]">
                   {guide.plainTitle}
                 </h1>
-                <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-base">
+                <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-[var(--ink-secondary)]">
                   {guide.tagline}
                 </p>
               </div>
 
-              <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2.5">
                 <button
                   type="button"
                   onClick={() => void startCamera()}
-                  className="btn-tactile inline-flex min-h-14 w-full items-center justify-center gap-2.5 rounded-full bg-[var(--accent)] px-8 text-base font-bold text-white shadow-sm hover:bg-[var(--accent-hover)] sm:w-auto"
+                  className="btn-tactile btn-primary-swiss inline-flex min-h-14 w-full items-center justify-center gap-2.5 rounded-[14px] px-7 text-[15px] font-extrabold sm:min-h-12 sm:w-auto sm:rounded-[12px] sm:text-sm"
                 >
                   <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" aria-hidden="true">
                     <rect x="2.5" y="5" width="10.5" height="10" rx="2" stroke="currentColor" strokeWidth="1.7" />
@@ -2408,7 +2416,7 @@ export function LiveCameraStudio({
                 <button
                   type="button"
                   onClick={startPacedTimer.bind(null, undefined)}
-                  className="btn-tactile inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-6 text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)] sm:w-auto"
+                  className="btn-tactile inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-[12px] border border-[var(--border-strong)] bg-[var(--surface-card)] px-5 text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)] sm:w-auto"
                 >
                   No-Camera Paced Timer
                 </button>
@@ -2416,7 +2424,7 @@ export function LiveCameraStudio({
                 <button
                   type="button"
                   onClick={() => startVirtualMirror()}
-                  className="btn-tactile inline-flex min-h-11 items-center justify-center rounded-full px-4 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-well)] hover:text-[var(--ink-primary)]"
+                  className="btn-tactile inline-flex min-h-11 items-center justify-center rounded-[10px] px-3.5 text-xs font-bold text-[var(--ink-secondary)] hover:bg-[var(--surface-well)] hover:text-[var(--ink-primary)]"
                 >
                   Virtual Preview
                 </button>
@@ -2425,7 +2433,7 @@ export function LiveCameraStudio({
               {(cameraError || workerError) && (
                 <div
                   role="alert"
-                  className="rounded-xl border border-[var(--rose-border)] bg-[var(--rose-soft)] p-3 text-xs text-[var(--rose-ink)]"
+                  className="rounded-[14px] border border-[var(--rose-border)] bg-[var(--rose-soft)] p-3 text-xs text-[var(--rose-ink)]"
                 >
                   <div className="font-semibold">
                     {cameraError ? 'Could not start camera' : 'Vision engine notice'}
@@ -2438,9 +2446,9 @@ export function LiveCameraStudio({
                 {guide.setupSteps.map((step, idx) => (
                   <li
                     key={idx}
-                    className="flex items-start gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)]/70 p-3 text-sm text-[var(--ink-primary)] sm:p-3.5"
+                    className="flex items-start gap-3 rounded-[14px] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3 text-[13.5px] text-[var(--ink-primary)]"
                   >
-                    <span className="flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] font-mono text-xs font-bold text-white">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] bg-[var(--accent-soft)] font-mono text-[11px] font-bold text-[var(--accent-ink)]">
                       {idx + 1}
                     </span>
                     <span className="pt-0.5 leading-snug">{step}</span>
@@ -2448,7 +2456,7 @@ export function LiveCameraStudio({
                 ))}
               </ol>
 
-              <p className="rounded-xl border border-[var(--amber-border)] bg-[var(--amber-soft)] px-4 py-2.5 text-xs font-medium text-[var(--amber-ink)]">
+              <p className="rounded-[12px] border border-[var(--amber-border)] bg-[var(--amber-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--amber-ink)]">
                 Tip: {guide.commonMistake}
               </p>
             </div>
@@ -2707,46 +2715,46 @@ export function LiveCameraStudio({
           </div>
         )}
 
-        {/* SAFETY PAUSE OVERLAY */}
-        {safetyPaused && showLiveStage && (
-          <div
-            role="alertdialog"
-            aria-modal="false"
-            aria-labelledby="safety-pause-heading"
-            className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/78 p-6"
-          >
-            <div className="studio-card w-full max-w-md rounded-2xl border-[var(--rose)]/45 p-6 text-center">
-              <div className="mb-2 inline-flex rounded-full bg-[var(--rose-soft)] px-3 py-1 font-mono text-[11px] font-semibold text-[var(--rose-ink)]">
-                SAFETY PAUSE
-              </div>
-              <h2
-                id="safety-pause-heading"
-                className="text-lg font-semibold text-[var(--ink-primary)]"
-              >
-                Take your time — session paused
-              </h2>
-              <p className="mt-1.5 text-sm text-[var(--ink-secondary)]">
-                {safetyReason || 'Stop any movement that feels sharp or uncomfortable.'}
-              </p>
-              <div className="mt-5 flex flex-wrap justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={resumeFromPause}
-                  className="btn-tactile min-h-11 rounded-full bg-[var(--accent)] px-6 text-xs font-bold text-white"
-                >
-                  Resume Gently
-                </button>
-                <button
-                  type="button"
-                  onClick={handleFinishEarly}
-                  className="btn-tactile min-h-11 rounded-full border border-[var(--border-strong)] bg-[var(--surface-well)] px-5 text-xs font-semibold text-[var(--ink-primary)]"
-                >
-                  Finish &amp; Log
-                </button>
-              </div>
-            </div>
+        {/* SAFETY PAUSE MODAL DIALOG */}
+        <dialog
+          ref={safetyDialogRef}
+          role="alertdialog"
+          aria-labelledby="safety-pause-heading"
+          onCancel={(e) => {
+            e.preventDefault();
+            resumeFromPause();
+          }}
+          className="kinesis-dialog studio-card m-auto w-[min(92vw,440px)] rounded-2xl border-[var(--rose)]/45 p-6 text-center text-[var(--ink-primary)]"
+        >
+          <div className="mb-2 inline-flex rounded-full bg-[var(--rose-soft)] px-3 py-1 font-mono text-[11px] font-semibold text-[var(--rose-ink)]">
+            SAFETY PAUSE
           </div>
-        )}
+          <h2
+            id="safety-pause-heading"
+            className="text-lg font-semibold text-[var(--ink-primary)]"
+          >
+            Take your time — session paused
+          </h2>
+          <p className="mt-1.5 text-sm text-[var(--ink-secondary)]">
+            {safetyReason || 'Stop any movement that feels sharp or uncomfortable.'}
+          </p>
+          <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={resumeFromPause}
+              className="btn-tactile min-h-11 rounded-full bg-[var(--accent)] px-6 text-xs font-bold text-white"
+            >
+              Resume Gently
+            </button>
+            <button
+              type="button"
+              onClick={handleFinishEarly}
+              className="btn-tactile min-h-11 rounded-full border border-[var(--border-strong)] bg-[var(--surface-well)] px-5 text-xs font-semibold text-[var(--ink-primary)]"
+            >
+              Finish &amp; Log
+            </button>
+          </div>
+        </dialog>
       </div>
 
       {/* DEDICATED PLAIN-ENGLISH EXERCISE PICKER SHEET */}
@@ -2859,6 +2867,9 @@ export function LiveCameraStudio({
         onCancel={(e) => {
           e.preventDefault();
           setRedFlagOpen(false);
+        }}
+        onClick={(e) => {
+          if (e.target === redFlagDialogRef.current) setRedFlagOpen(false);
         }}
         className="studio-card m-auto w-full max-w-md rounded-2xl p-6 text-[var(--ink-primary)]"
       >

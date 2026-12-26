@@ -31,6 +31,7 @@ src-tauri/gen/apple/
 # Environment, secrets & local patient vault test data
 .env
 .env.*
+!.env.example
 *.sqlite
 *.db
 vault-data/

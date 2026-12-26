@@ -137,7 +137,9 @@ describe('Kind Streak, Dual-Task Cost, Theil-Sen, Exports & QR Matrix', () => {
 
     const bundle = JSON.parse(buildFhirBundlePreview(store, 'ortho_shoulder_abduction', 'Shoulder', '89842-2'));
     expect(bundle.resourceType).toBe('Bundle');
-    expect(bundle.entry.length).toBe(store.sessions.length);
+    // Includes Patient resource + one Observation per session.
+    expect(bundle.entry.length).toBe(store.sessions.length + 1);
+    expect(bundle.entry[0].resource.resourceType).toBe('Patient');
   });
 
   it('encodes valid offline QR matrix with finder patterns and SVG path', () => {
@@ -333,8 +335,11 @@ describe('Self-Guided & Between-Visits daily check-in helpers', () => {
     const bundle = JSON.parse(
       buildFhirBundlePreview(store, 'ortho_shoulder_abduction', 'Shoulder', '89842-2'),
     );
-    expect(bundle.entry[0].resource.note[0].text).toContain('Confidence 92%');
-    expect(bundle.entry[0].resource.note[0].text).toContain('Est. error ±3.1 deg');
+    const obs = bundle.entry.find(
+      (e: { resource: { resourceType: string } }) => e.resource.resourceType === 'Observation',
+    );
+    expect(obs.resource.note[0].text).toContain('Confidence 92%');
+    expect(obs.resource.note[0].text).toContain('Est. error ±3.1 deg');
   });
 
   it('computes UTC calendar days until appointment without timezone drift', () => {

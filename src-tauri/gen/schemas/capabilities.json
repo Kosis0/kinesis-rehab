@@ -1,1 +1,1 @@
-{"main-capability":{"identifier":"main-capability","description":"Least-privilege capability for the KINESIS main window across target platforms","local":true,"windows":["main"],"permissions":["core:default"],"platforms":["windows","android","iOS","macOS"]}}
+{"main-capability":{"identifier":"main-capability","description":"Least-privilege capability for the KINESIS main window across target platforms","local":true,"windows":["main"],"permissions":["core:default"],"platforms":["windows","linux","android","iOS","macOS"]}}

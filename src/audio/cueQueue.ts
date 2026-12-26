@@ -91,6 +91,9 @@ export class CueSpeechQueue {
     const newRank = CUE_PRIORITY_RANK[normalized.priority];
     const activeRank = CUE_PRIORITY_RANK[this.active.priority];
     if (newRank > activeRank || (normalized.interrupt === true && newRank >= activeRank)) {
+      if (normalized.priority === 'safety_pause') {
+        this.pending = [];
+      }
       this.active = normalized;
       this.lastAcceptedByCode.set(normalized.code, nowMs);
       return { action: 'preempt', cue: cloneCue(normalized) };

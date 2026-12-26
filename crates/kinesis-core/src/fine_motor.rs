@@ -113,9 +113,11 @@ impl Default for ThumbOppositionTracker {
 
 impl ThumbOppositionTracker {
     pub fn new(touch_ratio: f64, release_ratio: f64) -> Self {
+        let touch = touch_ratio.clamp(0.15, 0.8);
+        let release = release_ratio.clamp(0.25, 1.2).max(touch + 0.05);
         Self {
-            touch_ratio: touch_ratio.clamp(0.15, 0.8),
-            release_ratio: release_ratio.clamp(0.25, 1.2),
+            touch_ratio: touch,
+            release_ratio: release,
             expected_idx: 0,
             active_finger: None,
             last_tapped_finger: None,
@@ -129,7 +131,18 @@ impl ThumbOppositionTracker {
 
     pub fn update(&mut self, hand: &HandFrame) -> Option<usize> {
         let lm = &hand.world_landmarks;
+        if !lm[4].x.is_finite()
+            || !lm[5].x.is_finite()
+            || !lm[17].x.is_finite()
+            || !lm[5].y.is_finite()
+            || !lm[17].y.is_finite()
+        {
+            return None;
+        }
         let palm_w = dist(lm[5], lm[17]).max(1e-4);
+        if !palm_w.is_finite() {
+            return None;
+        }
         let thumb_tip = lm[4];
         let tips = [lm[8], lm[12], lm[16], lm[20]];
 
@@ -234,14 +247,35 @@ pub struct TremorSummary {
 /// Computes Welch's PSD (`N = 128`, 50% overlap, Hann window, linear detrending)
 /// strictly enforcing a real input Nyquist check (`fs_in >= 25 Hz`).
 pub fn estimate_tremor_band(times_ms: &[f64], positions: &[f64]) -> Option<TremorSummary> {
-    let n_in = times_ms.len().min(positions.len());
+    let n_raw = times_ms.len().min(positions.len());
+    if n_raw < 16 {
+        return None;
+    }
+    // Filter non-finite and non-monotonic timestamps before computing sample rate.
+    let mut clean_t = Vec::with_capacity(n_raw);
+    let mut clean_x = Vec::with_capacity(n_raw);
+    for i in 0..n_raw {
+        let t = times_ms[i];
+        let x = positions[i];
+        if !t.is_finite() || !x.is_finite() {
+            continue;
+        }
+        if let Some(&prev_t) = clean_t.last() {
+            if t <= prev_t {
+                continue;
+            }
+        }
+        clean_t.push(t);
+        clean_x.push(x);
+    }
+    let n_in = clean_t.len();
     if n_in < 16 {
         return None;
     }
-    let t0 = times_ms[0];
-    let t1 = times_ms[n_in - 1];
+    let t0 = clean_t[0];
+    let t1 = clean_t[n_in - 1];
     let span_s = (t1 - t0) * 0.001;
-    if !span_s.is_finite() || span_s < 2.0 {
+    if !span_s.is_finite() || span_s < 2.0 || span_s > 600.0 {
         return None;
     }
 
@@ -253,25 +287,41 @@ pub fn estimate_tremor_band(times_ms: &[f64], positions: &[f64]) -> Option<Tremo
 
     const WIN_N: usize = 128;
     const HOP: usize = 64;
+    const MAX_UNIFORM_SAMPLES: usize = 20_000;
 
-    let fs = fs_in.clamp(28.0, 64.0);
-    let n_uni = ((span_s * fs).floor() as usize + 1).max(WIN_N);
+    // Resample onto a bounded grid matching true input rate (capped at 64 Hz with
+    // anti-aliasing pre-filter when downsampling from > 64 Hz).
+    let target_fs = fs_in.min(64.0);
+    let n_uni_f = (span_s * target_fs).floor() + 1.0;
+    if !n_uni_f.is_finite() || n_uni_f > MAX_UNIFORM_SAMPLES as f64 {
+        return None;
+    }
+    let n_uni = (n_uni_f as usize).max(WIN_N);
+    let fs_actual = (n_uni - 1) as f64 / span_s;
+
     let mut uniform = vec![0.0_f64; n_uni];
     let mut j = 0usize;
     for (i, slot) in uniform.iter_mut().enumerate() {
         let target_t = t0 + (i as f64 / (n_uni - 1) as f64) * (t1 - t0);
-        while j + 1 < n_in && times_ms[j + 1] < target_t {
+        while j + 1 < n_in && clean_t[j + 1] < target_t {
             j += 1;
         }
         let next = (j + 1).min(n_in - 1);
-        let dt = times_ms[next] - times_ms[j];
+        let dt = clean_t[next] - clean_t[j];
         let frac = if dt > 1e-6 {
-            ((target_t - times_ms[j]) / dt).clamp(0.0, 1.0)
+            ((target_t - clean_t[j]) / dt).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        *slot = positions[j] + (positions[next] - positions[j]) * frac;
+        *slot = clean_x[j] + (clean_x[next] - clean_x[j]) * frac;
     }
+    // Zero-phase anti-aliasing filter when downsampling high-rate input (> 64 Hz).
+    if fs_in > 64.0 {
+        uniform = crate::filters::butterworth_lowpass_4th_zero_phase(&uniform, fs_actual, 20.0);
+    }
+    // Always use actual grid sample rate for FFT bin frequencies (prevents >2× scaling error
+    // when `span_s * fs_in < WIN_N`, e.g. 2.5s @ 30 Hz!).
+    let fs = fs_actual;
 
     let mut planner = FftPlanner::<f64>::new();
     let fft = planner.plan_fft_forward(WIN_N);

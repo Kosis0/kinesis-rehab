@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -67,12 +67,21 @@ async function main() {
 
     if (doCheck && !doDownload) {
       if (!pinned) {
-        console.log(`[PENDING] ${model.id} (${model.filename}, ~${model.approxSizeMb} MB, optional=${model.optional}) — SHA-256 awaiting Phase 3 pin`);
+        if (!model.optional) {
+          console.error(`[UNPINNED REQUIRED] ${model.id} (${model.filename}, ~${model.approxSizeMb} MB) — required model must have a pinned SHA-256`);
+          errors++;
+        } else {
+          console.log(`[PENDING OPTIONAL] ${model.id} (${model.filename}, ~${model.approxSizeMb} MB) — SHA-256 awaiting pin`);
+        }
         continue;
       }
       if (!existsSync(dest)) {
-        console.error(`[MISSING] ${model.id}: ${dest}`);
-        errors++;
+        if (!model.optional) {
+          console.error(`[MISSING] ${model.id}: ${dest}`);
+          errors++;
+        } else {
+          console.log(`[MISSING OPTIONAL] ${model.id}: ${dest}`);
+        }
         continue;
       }
       const actual = await sha256File(dest);
@@ -108,18 +117,28 @@ async function main() {
       continue;
     }
     const buffer = Buffer.from(await response.arrayBuffer());
-    await writeFile(dest, buffer);
     const digest = createHash('sha256').update(buffer).digest('hex');
+    const tmpDest = `${dest}.tmp`;
 
-    if (pinned && digest !== model.sha256.toLowerCase()) {
-      console.error(`[CHECKSUM MISMATCH] ${model.id}: expected ${model.sha256}, got ${digest}`);
-      errors++;
-    } else if (!pinned && doPin) {
-      model.sha256 = digest;
-      updated = true;
-      console.log(`[PINNED] ${model.id}: ${digest}`);
-    } else {
-      console.log(`[VERIFIED] ${model.id}: ${digest}`);
+    try {
+      await writeFile(tmpDest, buffer);
+      if (pinned && digest !== model.sha256.toLowerCase()) {
+        await unlink(tmpDest).catch(() => {});
+        console.error(`[CHECKSUM MISMATCH] ${model.id}: expected ${model.sha256}, got ${digest}`);
+        errors++;
+        continue;
+      }
+      await rename(tmpDest, dest);
+      if (!pinned && doPin) {
+        model.sha256 = digest;
+        updated = true;
+        console.log(`[PINNED] ${model.id}: ${digest}`);
+      } else {
+        console.log(`[VERIFIED] ${model.id}: ${digest}`);
+      }
+    } catch (err) {
+      await unlink(tmpDest).catch(() => {});
+      throw err;
     }
   }
 

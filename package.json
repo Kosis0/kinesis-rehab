@@ -18,7 +18,8 @@
     "models:fetch": "node scripts/fetch-models.mjs --phase 3 --download",
     "tauri": "tauri",
     "android:dev": "tauri android dev --target aarch64",
-    "android:build": "tauri android build --apk --debug --target aarch64"
+    "android:build": "tauri android build --apk --debug --target aarch64",
+    "android:build:release": "tauri android build --apk --target aarch64"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.3.1",

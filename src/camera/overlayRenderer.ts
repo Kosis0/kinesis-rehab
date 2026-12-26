@@ -149,7 +149,6 @@ const NODE_HALO_DARK = 'rgba(15, 23, 42, 0.52)';
 const TWO_PI = Math.PI * 2;
 const HAND_FINGERTIP_MASK = (1 << 4) | (1 << 8) | (1 << 12) | (1 << 16) | (1 << 20);
 const MAIN_JOINT_INDICES_FULL: readonly number[] = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 0];
-const MAIN_JOINT_INDICES_NO_HEAD: readonly number[] = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 const CLINICAL_JOINT_CHECKS: ReadonlyArray<{ a: number; v: number; b: number; ox: number; oy: number }> = [
   { a: 11, v: 13, b: 15, ox: -22, oy: -10 },
   { a: 12, v: 14, b: 16, ox: 22, oy: -10 },
@@ -565,6 +564,7 @@ export function renderCameraOverlay(params: RenderOverlayParams): void {
           comp,
           effectiveLowerBody,
           overlayStyle,
+          mirrored,
         );
       }
 
@@ -635,6 +635,7 @@ export function renderCameraOverlay(params: RenderOverlayParams): void {
           activeCompensations: telemetry.active_compensations,
           theme,
           customLabels: compensationPillText,
+          mirrored,
         });
       }
     }
@@ -968,6 +969,27 @@ function drawPrecisionLine(
   ctx.restore();
 }
 
+function drawRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r);
+    return;
+  }
+  const cr = Math.min(r, w * 0.5, h * 0.5);
+  ctx.moveTo(x + cr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, cr);
+  ctx.arcTo(x + w, y + h, x, y + h, cr);
+  ctx.arcTo(x, y + h, x, y, cr);
+  ctx.arcTo(x, y, x + w, y, cr);
+  ctx.closePath();
+}
+
 function drawFloatingTag(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -989,7 +1011,7 @@ function drawFloatingTag(
   ctx.strokeStyle = accentColor;
   ctx.lineWidth = 1.1;
   ctx.beginPath();
-  ctx.roundRect(rx, ry, w, h, 6);
+  drawRoundRect(ctx, rx, ry, w, h, 6);
   ctx.fill();
   ctx.stroke();
 
@@ -1144,9 +1166,9 @@ function drawOpticalBodyRig(params: {
       true,
     );
 
-    // Subtle neck-to-head axis when detailed FaceLandmarker isn't active
+    // Subtle neck-to-head axis
     const visNose = poseVis[0]!;
-    if (!false && visNose > 0.25) {
+    if (visNose > 0.25) {
       const nx = poseX[0]!;
       const ny = poseY[0]!;
       drawPrecisionLine(
@@ -1273,7 +1295,7 @@ function drawOpticalBodyRig(params: {
   ctx.restore();
 
   // 4. Precision optical joint capsules (double-circle zero-blur, confidence-weighted alpha)
-  const jointIndices = false ? MAIN_JOINT_INDICES_NO_HEAD : MAIN_JOINT_INDICES_FULL;
+  const jointIndices = MAIN_JOINT_INDICES_FULL;
   ctx.save();
   ctx.globalAlpha = 0.96 * rigOpacity;
 
@@ -1585,6 +1607,7 @@ function drawLowerBodyAlignmentGuides(
   comp: CompensationFlags,
   lowerBodyMetrics: LowerBodyMetricsLike | null,
   overlayStyle: OverlayStyle,
+  mirrored: boolean,
 ): void {
   const isMinimal = overlayStyle === 'minimal';
 
@@ -1670,7 +1693,7 @@ function drawLowerBodyAlignmentGuides(
 
     if (!isMinimal) {
       const approxValgus = valgusDegRaw ?? (devPx / Math.max(24, Math.hypot(ax - hx, ay - hy))) * 57.3;
-      const pillOffsetX = isLeft ? -36 : 36;
+      const pillOffsetX = (isLeft ? -36 : 36) * (mirrored ? -1 : 1);
       drawFloatingTag(
         ctx,
         clamp(kx + pillOffsetX, 34, width - 34),
@@ -1728,14 +1751,14 @@ function drawLowerBodyAlignmentGuides(
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(bx, by, barW, barH, 999);
+    drawRoundRect(ctx, bx, by, barW, barH, 999);
     ctx.fill();
     ctx.stroke();
 
     const fillH = Math.max(8, barH * elevFrac);
     ctx.fillStyle = phaseColor;
     ctx.beginPath();
-    ctx.roundRect(bx, by + barH - fillH, barW, fillH, 999);
+    drawRoundRect(ctx, bx, by + barH - fillH, barW, fillH, 999);
     ctx.fill();
     ctx.restore();
 
@@ -2076,7 +2099,15 @@ function drawGuidedTargetPath(params: {
     let delta = aDist - aProx;
     while (delta > Math.PI) delta -= TWO_PI;
     while (delta < -Math.PI) delta += TWO_PI;
-    const sign = delta >= 0 ? 1 : -1;
+    // Stabilize sweep direction near 0° / rest so arcs never jitter/flip 180°.
+    const sign =
+      Math.abs(delta) > 0.08
+        ? delta >= 0
+          ? 1
+          : -1
+        : t.side === 'left'
+          ? -1
+          : 1;
     const anticlockwise = sign < 0;
 
     const radius = clamp(limbLen * 0.56, 48, 96);
@@ -2214,6 +2245,7 @@ function drawGuidedFormCallouts(params: {
   activeCompensations: readonly string[];
   theme: StudioTheme;
   customLabels?: Readonly<Record<string, string>>;
+  mirrored: boolean;
 }): void {
   const {
     ctx,
@@ -2226,6 +2258,7 @@ function drawGuidedFormCallouts(params: {
     activeCompensations,
     theme,
     customLabels,
+    mirrored,
   } = params;
   const pal = getGuidedPalette(theme, false);
   const activeTriplet = triplets[0];
@@ -2276,9 +2309,10 @@ function drawGuidedFormCallouts(params: {
       if (poseVis[kIdx]! < 0.25) continue;
       ax = poseX[kIdx]!;
       ay = poseY[kIdx]!;
-      pillOffsetX = kIdx === 25 ? -72 : 72;
+      const dir = (kIdx === 25 ? -1 : 1) * (mirrored ? -1 : 1);
+      pillOffsetX = dir * 72;
       pillOffsetY = -6;
-      arrowDirX = kIdx === 25 ? -1 : 1;
+      arrowDirX = dir;
       arrowDirY = 0;
     } else if (key === 'cervical_protraction') {
       const hIdx = poseVis[7]! > 0.25 ? 7 : 0;
@@ -2286,7 +2320,7 @@ function drawGuidedFormCallouts(params: {
       ax = poseX[hIdx]!;
       ay = poseY[hIdx]!;
       pillOffsetY = -48;
-      arrowDirX = 1;
+      arrowDirX = mirrored ? -1 : 1;
       arrowDirY = 0;
     }
 
@@ -2356,7 +2390,7 @@ function drawFramingSilhouetteOverlay(params: {
       const hy = height * 0.54;
       const rw = scale * 0.34;
       const rh = scale * 0.36;
-      ctx.roundRect(cx - rw * 0.5, hy - rh * 0.35, rw, rh * 0.85, rw * 0.36);
+      drawRoundRect(ctx, cx - rw * 0.5, hy - rh * 0.35, rw, rh * 0.85, rw * 0.36);
       // Simple finger arcs
       ctx.moveTo(cx - rw * 0.36, hy - rh * 0.32);
       ctx.lineTo(cx - rw * 0.36, hy - rh * 0.82);
@@ -2525,7 +2559,15 @@ function drawProtractorGoniometer(params: {
     let delta = aDist - aProx;
     while (delta > Math.PI) delta -= TWO_PI;
     while (delta < -Math.PI) delta += TWO_PI;
-    const sign = delta >= 0 ? 1 : -1;
+    // Stabilize sweep direction near 0° / rest so arcs never jitter/flip 180°.
+    const sign =
+      Math.abs(delta) > 0.08
+        ? delta >= 0
+          ? 1
+          : -1
+        : t.side === 'left'
+          ? -1
+          : 1;
     const anticlockwise = sign < 0;
 
     const radius = clamp(limbLen * 0.42, 34, 68);

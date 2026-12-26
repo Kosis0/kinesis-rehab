@@ -1,5 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useAccessibility } from '../accessibility/AccessibilityContext';
 import { inferModeForProtocol, type StudioModeId } from '../camera/studioModes';
+import { InsightMetricCard } from '../components/ui/InsightMetricCard';
+import { RadialTickGauge } from '../components/ui/RadialTickGauge';
+import { SegmentedControl } from '../components/ui/SegmentedControl';
 import {
   computeAdherenceMetrics,
   computeKindStreak,
@@ -113,73 +117,6 @@ function FocusIcon({ mode }: { mode: StudioModeId }) {
   }
 }
 
-/** Compact radial dial shown on tablet/desktop (md+). */
-function TargetRomDial({ targetDeg, latestDeg }: { targetDeg: number; latestDeg: number }) {
-  const clampedTarget = Math.max(0, Math.min(180, targetDeg));
-  const clampedLatest = Math.max(0, Math.min(180, latestDeg));
-  const cx = 120;
-  const cy = 114;
-  const r = 80;
-  const polar = (deg: number, radius: number) => {
-    const rad = Math.PI - (deg * Math.PI) / 180;
-    return { x: cx + Math.cos(rad) * radius, y: cy - Math.sin(rad) * radius };
-  };
-  const arcPath = (toDeg: number) => {
-    const start = polar(0, r);
-    const end = polar(toDeg, r);
-    return `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} A ${r} ${r} 0 0 1 ${end.x.toFixed(1)} ${end.y.toFixed(1)}`;
-  };
-  const targetPt = polar(clampedTarget, r);
-
-  return (
-    <div className="hidden flex-col items-center justify-center rounded-[22px] border border-[var(--border-hairline)] bg-[var(--surface-canvas)]/75 p-4 md:flex">
-      <svg
-        viewBox="0 0 240 146"
-        className="w-full max-w-[230px]"
-        role="img"
-        aria-label={`Today's target range is ${Math.round(clampedTarget)} degrees, latest session was ${Math.round(clampedLatest)} degrees`}
-      >
-        <path
-          d={arcPath(180)}
-          fill="none"
-          stroke="var(--surface-well)"
-          strokeWidth="12"
-          strokeLinecap="round"
-        />
-        <path
-          d={arcPath(clampedTarget)}
-          fill="none"
-          stroke="var(--accent-bright)"
-          strokeWidth="12"
-          strokeLinecap="round"
-        />
-        <circle cx={targetPt.x} cy={targetPt.y} r="11" fill="var(--accent)" fillOpacity="0.18" />
-        <circle cx={targetPt.x} cy={targetPt.y} r="5.5" fill="var(--surface-card)" stroke="var(--accent-bright)" strokeWidth="3" />
-        <text
-          x={cx}
-          y={cy - 18}
-          textAnchor="middle"
-          className="tabular-nums font-mono"
-          style={{ fill: 'var(--ink-primary)', fontSize: '40px', fontWeight: 700, letterSpacing: '-0.04em' }}
-        >
-          {Math.round(clampedTarget)}°
-        </text>
-        <text
-          x={cx}
-          y={cy + 4}
-          textAnchor="middle"
-          style={{ fill: 'var(--ink-muted)', fontSize: '11px', fontWeight: 700, letterSpacing: '0.06em' }}
-        >
-          TARGET GOAL
-        </text>
-      </svg>
-      <div className="text-xs font-medium text-[var(--ink-secondary)]">
-        Last session: {Math.round(clampedLatest)}°
-      </div>
-    </div>
-  );
-}
-
 function getGreeting(): string {
   const hour = new Date().getHours();
   if (hour < 12) return 'Good morning';
@@ -212,32 +149,16 @@ function rhythmAppearance(kind: RhythmDayKind): { cls: string; label: string } {
   }
 }
 
-function RhythmIcon({ kind }: { kind: RhythmDayKind }) {
+function RhythmBar({ kind }: { kind: RhythmDayKind }) {
   switch (kind) {
     case 'completed':
-      return (
-        <svg viewBox="0 0 16 16" className="my-1.5 h-4 w-4 text-[var(--accent-ink)]" fill="none" aria-hidden="true">
-          <path d="M3.2 8.4l3.1 3.1 6.5-6.8" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
+      return <span aria-hidden="true" className="my-1 block h-5 w-2 rounded-full bg-[var(--accent-bright)]" />;
     case 'deload':
-      return (
-        <svg viewBox="0 0 16 16" className="my-1.5 h-4 w-4 text-[var(--amber-ink)]" fill="none" aria-hidden="true">
-          <path d="M2.8 9c1.4-2.8 3.2-2.8 4.8 0s3.4 2.8 5.6 0" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-        </svg>
-      );
+      return <span aria-hidden="true" className="my-1 block h-3.5 w-2 rounded-full bg-[var(--amber)]" />;
     case 'rest':
-      return (
-        <svg viewBox="0 0 16 16" className="my-1.5 h-4 w-4 text-[var(--ink-secondary)]" fill="none" aria-hidden="true">
-          <path d="M4.2 8h7.6" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-        </svg>
-      );
+      return <span aria-hidden="true" className="my-1 block h-1.5 w-2 rounded-full bg-[var(--border-strong)] opacity-55" />;
     default:
-      return (
-        <svg viewBox="0 0 16 16" className="my-1.5 h-4 w-4 text-[var(--accent-ink)]" fill="none" aria-hidden="true">
-          <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-        </svg>
-      );
+      return <span aria-hidden="true" className="my-1 block h-3 w-2 rounded-full border-2 border-[var(--accent-bright)]" />;
   }
 }
 
@@ -272,6 +193,7 @@ export function TodayHomeView({
   onOpenOnboarding,
   storeRevision = 0,
 }: TodayHomeViewProps) {
+  const { settings: a11y } = useAccessibility();
   const [store, setStore] = useState<ClinicalStoreState>(() => loadClinicalStore());
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
@@ -338,6 +260,41 @@ export function TodayHomeView({
     [store.sessions, store.dailyCheckIns, todayIso],
   );
   const latestSession = store.sessions[store.sessions.length - 1] ?? null;
+
+  const romSparkBars = useMemo(() => {
+    const recent = store.sessions.slice(-6).map((s) => s.meanRomDeg);
+    if (recent.length === 0) return [0.35, 0.42, 0.5, 0.58];
+    const maxVal = Math.max(1, ...recent);
+    return recent.map((v) => v / maxVal);
+  }, [store.sessions]);
+
+  const comfortSparkBars = useMemo(() => {
+    const recent = store.sessions
+      .slice(-6)
+      .map((s) => s.postPain010 ?? 2);
+    if (recent.length === 0) return [0.6, 0.5, 0.4, 0.35];
+    return recent.map((p) => Math.max(0.2, (10 - p) / 10));
+  }, [store.sessions]);
+
+  const romDeltaLabel = useMemo(() => {
+    if (store.sessions.length < 2) return 'Baseline ready';
+    const first = store.sessions[0]!.meanRomDeg;
+    const last = store.sessions[store.sessions.length - 1]!.meanRomDeg;
+    const diff = Math.round(last - first);
+    if (diff > 0) return `↗ +${diff}° vs week 1`;
+    if (diff < 0) return `↘ ${diff}° vs week 1`;
+    return 'Steady range';
+  }, [store.sessions]);
+
+  const latestComfort = latestSession?.postPain010 ?? todayCheckIn?.pain010 ?? null;
+  const comfortDeltaLabel =
+    latestComfort === null
+      ? 'Check in anytime'
+      : latestComfort <= 2
+        ? 'Green zone · steady'
+        : latestComfort <= 5
+          ? 'Amber · gentle pace'
+          : 'Rest recommended';
 
   const liveEval = useMemo(
     () => evaluateDailyCheckIn(pain, stiffnessOrFlare, redFlagWarning),
@@ -430,16 +387,18 @@ export function TodayHomeView({
   const isBetweenVisits = store.careMode === 'between_visits';
 
   return (
-    <div className="space-y-5 sm:space-y-6">
-      {/* Compact Greeting + Mode Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-3.5 sm:space-y-5">
+      {/* Compact Mobile-First Greeting + Sliding Care Mode Toggle */}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-[1.7rem] leading-tight font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-3xl">
+          <p className="hidden font-mono text-[10.5px] font-bold tracking-[0.1em] text-[var(--accent-ink)] uppercase sm:block">
+            {isBetweenVisits ? 'Between Visits · Clinical View' : 'Daily Movement Plan'}
+          </p>
+          <h1 className="text-[1.55rem] leading-tight font-extrabold tracking-[-0.035em] text-[var(--ink-primary)] sm:mt-0.5 sm:text-3xl">
             {getGreeting()}
           </h1>
-          <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+          <p className="mt-0.5 text-[13px] text-[var(--ink-secondary)]">
             {subtitleText}
-            {isBetweenVisits ? ' · Between Visits view' : ''}
           </p>
           {store.usingSampleData && onOpenOnboarding && (
             <button
@@ -452,67 +411,77 @@ export function TodayHomeView({
           )}
         </div>
 
-        <div
-          role="group"
-          aria-label="How you're using KINESIS"
-          className="inline-flex rounded-full border border-[var(--border-hairline)] bg-[var(--surface-well)] p-1"
-        >
-          <button
-            type="button"
-            aria-pressed={!isBetweenVisits}
-            onClick={() => handleSetCareMode('self_guided')}
-            className={`btn-tactile min-h-10 rounded-full px-3.5 text-xs font-bold ${
-              !isBetweenVisits
-                ? 'bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-xs'
-                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-            }`}
-          >
-            Self-Guided
-          </button>
-          <button
-            type="button"
-            aria-pressed={isBetweenVisits}
-            onClick={() => handleSetCareMode('between_visits')}
-            className={`btn-tactile min-h-10 rounded-full px-3.5 text-xs font-bold ${
-              isBetweenVisits
-                ? 'bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-xs'
-                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-            }`}
-          >
-            Between Visits
-          </button>
-        </div>
+        <SegmentedControl<CareMode>
+          mode="group"
+          ariaLabel="How you're using KINESIS"
+          value={store.careMode}
+          onChange={handleSetCareMode}
+          fullWidth
+          className="sm:w-auto sm:inline-flex"
+          options={[
+            { value: 'self_guided', label: 'Self-Guided' },
+            { value: 'between_visits', label: 'Between Visits' },
+          ]}
+        />
       </div>
 
       {/* Morning 24-hour Silbernagel Flare Adjustment Notice */}
       {store.lastDailyDoseAdjustment && store.lastDailyDoseAdjustment.dateIso === todayIso && (
         <div
           role="status"
-          className="rounded-2xl border border-[var(--amber-border)] bg-[var(--amber-soft)] px-4 py-2.5 text-xs font-medium text-[var(--amber-ink)]"
+          className="rounded-[16px] border border-[var(--amber-border)] bg-[var(--amber-soft)] px-4 py-2.5 text-xs font-medium text-[var(--amber-ink)]"
         >
           <strong>Today&apos;s plan gently adjusted:</strong>{' '}
           {store.lastDailyDoseAdjustment.rationale}
         </div>
       )}
 
-      {/* ONE UNMISTAKABLE HERO CARD (primary CTA visible immediately above the fold on mobile!) */}
-      <section className="hero-stage-card rounded-[26px] p-5 sm:p-7">
-        <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-[minmax(0,1fr)_250px]">
-          <div>
-            <p className="text-[11px] font-bold tracking-[0.08em] text-[var(--accent-ink)] uppercase">
-              Today&apos;s Plan · {store.currentDose.sets} sets × {store.currentDose.repsPerSet} reps · ~4 min
-              {isBetweenVisits ? ` · Goal ${Math.round(store.currentDose.targetRomDeg)}°` : ''}
-            </p>
+      {/* SWISS PRECISION HERO CARD: Inline radial ROM dial on BOTH mobile (sm) & desktop (lg) */}
+      <section className="studio-card overflow-hidden rounded-[22px]">
+        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_280px]">
+          <div className="flex flex-col justify-between p-4 sm:p-6 md:p-7">
+            <div className="grid grid-cols-[minmax(0,1fr)_108px] items-center gap-3 md:block">
+              <div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center rounded-[7px] bg-[var(--accent-soft)] px-2 py-1 font-mono text-[10px] font-bold tracking-[0.04em] text-[var(--accent-ink)] uppercase">
+                    {store.currentDose.sets}×{store.currentDose.repsPerSet} reps · ~4 min
+                  </span>
+                  {isBetweenVisits && (
+                    <span className="hidden items-center rounded-[7px] bg-[var(--surface-well)] px-2 py-1 font-mono text-[10px] font-bold text-[var(--ink-secondary)] md:inline-flex">
+                      Goal {Math.round(store.currentDose.targetRomDeg)}°
+                    </span>
+                  )}
+                </div>
 
-            <h2 className="mt-2.5 text-[1.65rem] leading-[1.1] font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-[2.2rem]">
-              {prescribedGuide.plainTitle}
-            </h2>
-            <p className="mt-2 max-w-lg text-sm leading-relaxed text-[var(--ink-secondary)]">
-              {prescribedGuide.tagline}
-            </p>
+                <h2 className="mt-2 text-[1.35rem] leading-[1.12] font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:mt-3 sm:text-[1.95rem]">
+                  {prescribedGuide.plainTitle}
+                </h2>
+                <p className="mt-1.5 max-w-lg text-[12.5px] leading-snug text-[var(--ink-secondary)] sm:text-sm sm:leading-relaxed">
+                  {prescribedGuide.tagline}
+                </p>
+              </div>
 
-            {/* Oversized senior-friendly action buttons */}
-            <div className="mt-5 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+              {/* Compact machined ROM dial visible right on mobile! */}
+              <div className="flex flex-col items-center justify-center rounded-[15px] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-1.5 py-2 md:hidden">
+                <RadialTickGauge
+                  size="sm"
+                  variant="semi"
+                  value={store.currentDose.targetRomDeg}
+                  markerValue={latestSession?.meanRomDeg}
+                  max={180}
+                  valueText={`${Math.round(store.currentDose.targetRomDeg)}°`}
+                  label="GOAL"
+                  ariaLabel={`Today's target range is ${Math.round(store.currentDose.targetRomDeg)} degrees, last session was ${Math.round(latestSession?.meanRomDeg ?? store.currentDose.targetRomDeg)} degrees`}
+                  calmMotion={a11y.calmMotion}
+                />
+                <span className="tabular-nums mt-0.5 font-mono text-[10px] font-semibold text-[var(--ink-muted)]">
+                  Last {Math.round(latestSession?.meanRomDeg ?? store.currentDose.targetRomDeg)}°
+                </span>
+              </div>
+            </div>
+
+            {/* Oversized thumb-first primary action buttons */}
+            <div className="mt-4 flex flex-col gap-2 sm:mt-5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2.5">
               <button
                 type="button"
                 onClick={() =>
@@ -522,15 +491,15 @@ export function TodayHomeView({
                     launch: 'camera',
                   })
                 }
-                className="btn-tactile inline-flex min-h-14 w-full items-center justify-center gap-2.5 rounded-full bg-[var(--accent)] px-8 text-base font-bold text-white shadow-sm hover:bg-[var(--accent-hover)] sm:w-auto"
+                className="btn-tactile btn-primary-swiss inline-flex min-h-14 w-full items-center justify-center gap-2.5 rounded-[14px] px-7 text-[15.5px] font-extrabold sm:min-h-12 sm:w-auto sm:rounded-[12px] sm:text-sm"
               >
-                <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" aria-hidden="true">
+                <svg viewBox="0 0 20 20" className="h-4.5 w-4.5" fill="none" aria-hidden="true">
                   <path d="M6.5 4.8l9 5.2-9 5.2V4.8Z" fill="currentColor" />
                 </svg>
                 Start Session
               </button>
 
-              <div className="grid grid-cols-2 gap-2 sm:flex sm:gap-2.5">
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:gap-2">
                 <button
                   type="button"
                   onClick={() =>
@@ -540,7 +509,7 @@ export function TodayHomeView({
                       launch: 'paced_timer',
                     })
                   }
-                  className="btn-tactile inline-flex min-h-12 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)] sm:min-h-14 sm:text-sm"
+                  className="btn-tactile inline-flex min-h-11 items-center justify-center rounded-[12px] border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)] sm:min-h-12 sm:px-5 sm:text-[13px]"
                 >
                   No-Camera Timer
                 </button>
@@ -553,7 +522,7 @@ export function TodayHomeView({
                       launch: 'virtual',
                     })
                   }
-                  className="btn-tactile inline-flex min-h-12 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-well)] px-5 text-xs font-bold text-[var(--ink-primary)] hover:border-[var(--border-strong)] sm:min-h-14 sm:text-sm"
+                  className="btn-tactile inline-flex min-h-11 items-center justify-center rounded-[12px] border border-[var(--border-hairline)] bg-[var(--surface-well)] px-4 text-xs font-bold text-[var(--ink-primary)] hover:border-[var(--border-strong)] sm:min-h-12 sm:px-5 sm:text-[13px]"
                 >
                   Practice Guide
                 </button>
@@ -561,21 +530,37 @@ export function TodayHomeView({
             </div>
           </div>
 
-          <TargetRomDial
-            targetDeg={store.currentDose.targetRomDeg}
-            latestDeg={latestSession?.meanRomDeg ?? store.currentDose.targetRomDeg}
-          />
+          {/* Desktop machined radial dial pane */}
+          <div className="hidden flex-col items-center justify-center border-l border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-6 py-5 md:flex">
+            <RadialTickGauge
+              size="lg"
+              variant="semi"
+              value={store.currentDose.targetRomDeg}
+              markerValue={latestSession?.meanRomDeg}
+              max={180}
+              valueText={`${Math.round(store.currentDose.targetRomDeg)}°`}
+              label="TARGET ROM GOAL"
+              ariaLabel={`Today's target range is ${Math.round(store.currentDose.targetRomDeg)} degrees, last session was ${Math.round(latestSession?.meanRomDeg ?? store.currentDose.targetRomDeg)} degrees`}
+              calmMotion={a11y.calmMotion}
+            />
+            <div className="mt-3 flex w-full items-center justify-between border-t border-[var(--border-hairline)] pt-2.5 text-xs text-[var(--ink-secondary)]">
+              <span>
+                Last <strong className="tabular-nums font-mono text-[var(--ink-primary)]">{Math.round(latestSession?.meanRomDeg ?? store.currentDose.targetRomDeg)}°</strong>
+              </span>
+              <span className="font-bold text-[var(--accent-ink)]">{romDeltaLabel}</span>
+            </div>
+          </div>
         </div>
       </section>
 
-      {/* Compact 1-tap Daily Check-In Bar (opens dedicated bottom sheet — zero home-page clutter!) */}
+      {/* Compact 1-tap Daily Check-In Bar */}
       <button
         type="button"
         onClick={openCheckInSheet}
-        className="surface-card card-interactive btn-tactile flex min-h-16 w-full items-center justify-between gap-3 rounded-[22px] px-5 py-3.5 text-left"
+        className="surface-card card-interactive btn-tactile flex min-h-15 w-full items-center justify-between gap-3 rounded-[16px] px-4 py-3 text-left sm:px-5"
       >
         <div className="min-w-0">
-          <div className="text-sm font-bold text-[var(--ink-primary)]">
+          <div className="text-[13.5px] font-extrabold text-[var(--ink-primary)]">
             {todayCheckIn
               ? `Daily check-in saved · Comfort ${todayCheckIn.pain010}/10`
               : 'How does your body feel today?'}
@@ -588,7 +573,7 @@ export function TodayHomeView({
               : 'Quick 15-second check-in · No camera needed'}
           </div>
         </div>
-        <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-bold text-[var(--accent-ink)]">
+        <span className="shrink-0 rounded-[10px] border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-extrabold text-[var(--accent-ink)]">
           {todayCheckIn ? 'Update' : 'Check in'}
         </span>
       </button>
@@ -735,10 +720,96 @@ export function TodayHomeView({
         </section>
       )}
 
-      {/* Horizontal Swipeable Quick Body-Area Strip (zero vertical wall!) */}
+      {/* Swiss Bento Row: Weekly Rhythm + Clinical Snapshot (21st.dev Insight Cards) */}
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-[1.25fr_1fr] lg:gap-4">
+        <section className="surface-card rounded-[18px] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[13.5px] font-extrabold tracking-[-0.01em] text-[var(--ink-primary)]">
+                Weekly rhythm · {streak.streakDays} days
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
+                {adherence.habitGoalMet
+                  ? '14-day habit milestone reached'
+                  : 'First 2 weeks habit milestone'}
+                {' · '}
+                <span className="tabular-nums font-semibold text-[var(--accent-ink)]">
+                  {Math.min(adherence.sessionsLast14, adherence.habitGoalTarget)} of {adherence.habitGoalTarget} sessions toward your 2-week habit
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenClinical('progress')}
+              className="text-xs font-bold text-[var(--accent-ink)] hover:underline"
+            >
+              Progress →
+            </button>
+          </div>
+
+          <div className="mt-3.5 grid grid-cols-7 gap-1.5 sm:gap-2">
+            {store.rhythm.map((day) => {
+              const look = rhythmAppearance(day.kind);
+              return (
+                <div
+                  key={day.dateIso}
+                  title={`${day.label}: ${day.note}`}
+                  className={`flex flex-col items-center justify-center rounded-[12px] border px-1 py-2 text-center ${look.cls}`}
+                >
+                  <span className="font-mono text-[10px] font-bold uppercase">{day.label}</span>
+                  <RhythmBar kind={day.kind} />
+                  <span className="text-[10px] font-semibold">{look.label}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-well)]">
+            <div
+              className="h-full rounded-full bg-[var(--accent-bright)] transition-[width] duration-300"
+              style={{
+                width: `${Math.min(100, Math.round((adherence.sessionsLast14 / adherence.habitGoalTarget) * 100))}%`,
+              }}
+            />
+          </div>
+        </section>
+
+        <section className="surface-card flex flex-col justify-between rounded-[18px] p-4 sm:p-5">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="text-[13.5px] font-extrabold tracking-[-0.01em] text-[var(--ink-primary)]">
+              Clinical snapshot
+            </h2>
+            <button
+              type="button"
+              onClick={() => onOpenClinical('proms')}
+              className="text-xs font-bold text-[var(--accent-ink)] hover:underline"
+            >
+              Check-ins →
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <InsightMetricCard
+              label="Peak Reach"
+              value={`${Math.round(latestSession?.meanRomDeg ?? store.currentDose.targetRomDeg)}°`}
+              delta={romDeltaLabel}
+              bars={romSparkBars}
+            />
+            <InsightMetricCard
+              label="Comfort"
+              value={latestComfort !== null ? `${latestComfort} / 10` : '—'}
+              delta={comfortDeltaLabel}
+              deltaTone={latestComfort !== null && latestComfort >= 3 ? 'amber' : 'accent'}
+              bars={comfortSparkBars}
+            />
+          </div>
+        </section>
+      </div>
+
+      {/* Quick Pick Body-Area Strip */}
       <section aria-label="Quick pick by body area" className="space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-[var(--ink-primary)]">Quick pick</h2>
+          <h2 className="text-[13.5px] font-extrabold text-[var(--ink-primary)]">Quick pick</h2>
           <button
             type="button"
             onClick={() => onOpenClinical('protocols')}
@@ -760,7 +831,7 @@ export function TodayHomeView({
                   launch: 'preview',
                 })
               }
-              className="surface-card btn-tactile inline-flex min-h-12 shrink-0 snap-start items-center gap-2 rounded-full px-4 text-xs font-bold text-[var(--ink-primary)] hover:border-[var(--accent)]"
+              className="surface-card btn-tactile inline-flex min-h-11 shrink-0 snap-start items-center gap-2 rounded-[12px] px-3.5 text-xs font-bold text-[var(--ink-primary)] hover:border-[var(--accent)]"
             >
               <span className="text-[var(--accent-ink)]">
                 <FocusIcon mode={zone.mode} />
@@ -768,59 +839,6 @@ export function TodayHomeView({
               {zone.label}
             </button>
           ))}
-        </div>
-      </section>
-
-      {/* Compact Weekly Rhythm + 14-Day Habit Milestone */}
-      <section className="surface-card rounded-[22px] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-              Weekly rhythm · {streak.streakDays} days
-            </h2>
-            <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
-              {adherence.habitGoalMet
-                ? '14-day habit milestone reached'
-                : 'First 2 weeks habit milestone'}
-              {' · '}
-              <span className="tabular-nums font-semibold text-[var(--accent-ink)]">
-                {Math.min(adherence.sessionsLast14, adherence.habitGoalTarget)} of {adherence.habitGoalTarget} sessions toward your 2-week habit
-              </span>
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onOpenClinical('progress')}
-            className="text-xs font-bold text-[var(--accent-ink)] hover:underline"
-          >
-            Full progress →
-          </button>
-        </div>
-
-        <div className="mt-4 grid grid-cols-7 gap-1.5 sm:gap-2.5">
-          {store.rhythm.map((day) => {
-            const look = rhythmAppearance(day.kind);
-            return (
-              <div
-                key={day.dateIso}
-                title={`${day.label}: ${day.note}`}
-                className={`flex flex-col items-center justify-center rounded-2xl border px-1 py-2.5 text-center ${look.cls}`}
-              >
-                <span className="text-[11px] font-bold">{day.label}</span>
-                <RhythmIcon kind={day.kind} />
-                <span className="text-[10px] font-semibold">{look.label}</span>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="mt-3.5 h-2 w-full overflow-hidden rounded-full bg-[var(--surface-well)]">
-          <div
-            className="h-full rounded-full bg-[var(--accent-bright)] transition-[width] duration-300"
-            style={{
-              width: `${Math.min(100, Math.round((adherence.sessionsLast14 / adherence.habitGoalTarget) * 100))}%`,
-            }}
-          />
         </div>
       </section>
 
@@ -839,13 +857,13 @@ export function TodayHomeView({
             return (
               <article
                 key={routine.id}
-                className="routine-card-soft flex w-[82vw] max-w-[320px] shrink-0 snap-start flex-col justify-between gap-4 rounded-[24px] p-5 md:w-auto md:max-w-none"
+                className="surface-card card-interactive flex w-[82vw] max-w-[320px] shrink-0 snap-start flex-col justify-between gap-4 rounded-[18px] p-4 sm:p-5 md:w-auto md:max-w-none"
               >
                 <div>
-                  <p className="text-[11px] font-bold tracking-[0.06em] text-[var(--accent-ink)] uppercase">
+                  <span className="inline-flex rounded-[7px] bg-[var(--accent-soft)] px-2 py-1 font-mono text-[10.5px] font-bold tracking-[0.04em] text-[var(--accent-ink)] uppercase">
                     {routine.items.length} moves · ~{routine.estimatedMinutes} min
-                  </p>
-                  <h3 className="mt-2 text-base font-bold tracking-[-0.02em] text-[var(--ink-primary)]">
+                  </span>
+                  <h3 className="mt-2.5 text-base font-extrabold tracking-[-0.02em] text-[var(--ink-primary)]">
                     {routine.title}
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
@@ -864,7 +882,7 @@ export function TodayHomeView({
                         launch: 'camera',
                       })
                     }
-                    className="btn-tactile inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-xs font-bold text-white hover:bg-[var(--accent-hover)]"
+                    className="btn-tactile btn-primary-swiss inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-[12px] px-4 text-xs font-bold"
                   >
                     Start
                   </button>
@@ -878,7 +896,7 @@ export function TodayHomeView({
                         launch: 'paced_timer',
                       })
                     }
-                    className="btn-tactile inline-flex min-h-11 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)]"
+                    className="btn-tactile inline-flex min-h-11 items-center justify-center rounded-[12px] border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)]"
                   >
                     Timer
                   </button>

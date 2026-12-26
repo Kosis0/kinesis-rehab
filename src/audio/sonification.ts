@@ -36,10 +36,11 @@ const DEFAULT_CONFIG: SonificationConfig = {
 interface AudioGraph {
   ctx: AudioContext;
   masterGain: GainNode;
+  limiter: DynamicsCompressorNode | null;
   voiceGain: GainNode;
   voiceFilter: BiquadFilterNode;
-  primaryOsc: OscillatorNode;
-  fifthOsc: OscillatorNode;
+  primaryOsc: OscillatorNode | null;
+  fifthOsc: OscillatorNode | null;
   fifthGain: GainNode;
 }
 
@@ -158,6 +159,9 @@ export class SonificationEngine {
     setSmoothTarget(this.graph.masterGain.gain, this.targetMasterGain(), now, 0.03);
     if (!this.config.enabled || this.config.mode !== 'harmonic') {
       this.silence();
+      this.stopHarmonicOscillators();
+    } else {
+      this.ensureHarmonicOscillators();
     }
   }
 
@@ -190,8 +194,6 @@ export class SonificationEngine {
       const masterGain = ctx.createGain();
       const voiceGain = ctx.createGain();
       const voiceFilter = ctx.createBiquadFilter();
-      const primaryOsc = ctx.createOscillator();
-      const fifthOsc = ctx.createOscillator();
       const fifthGain = ctx.createGain();
 
       masterGain.gain.setValueAtTime(0, now);
@@ -203,33 +205,40 @@ export class SonificationEngine {
       voiceFilter.frequency.setValueAtTime(FILTER_BASE_HZ, now);
       voiceFilter.Q.setValueAtTime(FILTER_Q, now);
 
-      primaryOsc.type = 'sine';
-      primaryOsc.frequency.setValueAtTime(this.config.baseFreqHz, now);
-
-      fifthOsc.type = 'triangle';
-      fifthOsc.frequency.setValueAtTime(this.config.baseFreqHz * FIFTH_RATIO, now);
-
       fifthGain.gain.setValueAtTime(FIFTH_HARMONIC_GAIN, now);
 
-      primaryOsc.connect(voiceFilter);
-      fifthOsc.connect(fifthGain);
       fifthGain.connect(voiceFilter);
       voiceFilter.connect(voiceGain);
       voiceGain.connect(masterGain);
-      masterGain.connect(ctx.destination);
 
-      primaryOsc.start(now);
-      fifthOsc.start(now);
+      let limiter: DynamicsCompressorNode | null = null;
+      if (typeof ctx.createDynamicsCompressor === 'function') {
+        limiter = ctx.createDynamicsCompressor();
+        limiter.threshold.setValueAtTime(-10, now);
+        limiter.knee.setValueAtTime(6, now);
+        limiter.ratio.setValueAtTime(12, now);
+        limiter.attack.setValueAtTime(0.003, now);
+        limiter.release.setValueAtTime(0.15, now);
+        masterGain.connect(limiter);
+        limiter.connect(ctx.destination);
+      } else {
+        masterGain.connect(ctx.destination);
+      }
 
       this.graph = {
         ctx,
         masterGain,
+        limiter,
         voiceGain,
         voiceFilter,
-        primaryOsc,
-        fifthOsc,
+        primaryOsc: null,
+        fifthOsc: null,
         fifthGain,
       };
+
+      if (this.config.enabled && this.config.mode === 'harmonic') {
+        this.ensureHarmonicOscillators();
+      }
 
       if (ctx.state === 'suspended') {
         void Promise.resolve(ctx.resume()).catch(() => {});
@@ -248,7 +257,7 @@ export class SonificationEngine {
       return;
     }
 
-    const { ctx, primaryOsc, fifthOsc, voiceGain, voiceFilter } = this.graph;
+    const { ctx, voiceGain, voiceFilter } = this.graph;
     const now = ctx.currentTime;
     const state = frame.fsmState.toLowerCase();
 
@@ -259,6 +268,11 @@ export class SonificationEngine {
       !ACTIVE_FSM_STATES.has(state)
     ) {
       setSmoothTarget(voiceGain.gain, 0, now, 0.08);
+      return;
+    }
+
+    this.ensureHarmonicOscillators();
+    if (!this.graph.primaryOsc || !this.graph.fifthOsc) {
       return;
     }
 
@@ -277,8 +291,8 @@ export class SonificationEngine {
     const openCutoff = FILTER_BASE_HZ + hold * (FILTER_HOLD_MAX_HZ - FILTER_BASE_HZ);
     const targetCutoff = frame.hasCompensation ? FILTER_COMPENSATION_HZ : openCutoff;
 
-    setSmoothTarget(primaryOsc.frequency, freqHz, now, 0.05);
-    setSmoothTarget(fifthOsc.frequency, freqHz * FIFTH_RATIO, now, 0.05);
+    setSmoothTarget(this.graph.primaryOsc.frequency, freqHz, now, 0.05);
+    setSmoothTarget(this.graph.fifthOsc.frequency, freqHz * FIFTH_RATIO, now, 0.05);
     setSmoothTarget(voiceGain.gain, targetGain, now, 0.06);
     setSmoothTarget(voiceFilter.frequency, targetCutoff, now, 0.08);
   }
@@ -403,18 +417,12 @@ export class SonificationEngine {
     this.graph = null;
     if (!graph) return;
 
-    for (const osc of [graph.primaryOsc, graph.fifthOsc]) {
-      try {
-        osc.stop();
-      } catch {
-        // Ignore already-stopped oscillator errors.
-      }
-      safeDisconnect(osc);
-    }
+    this.stopHarmonicOscillators(graph);
     safeDisconnect(graph.fifthGain);
     safeDisconnect(graph.voiceFilter);
     safeDisconnect(graph.voiceGain);
     safeDisconnect(graph.masterGain);
+    safeDisconnect(graph.limiter);
 
     if (graph.ctx.state !== 'closed') {
       try {
@@ -447,11 +455,51 @@ export class SonificationEngine {
     return clamp(this.config.volume, 0, 1) * MASTER_GAIN_SCALE;
   }
 
+  private ensureHarmonicOscillators(): void {
+    const graph = this.graph;
+    if (!graph || graph.ctx.state === 'closed' || (graph.primaryOsc && graph.fifthOsc)) {
+      return;
+    }
+    const { ctx, voiceFilter, fifthGain } = graph;
+    const now = ctx.currentTime;
+    const primaryOsc = ctx.createOscillator();
+    const fifthOsc = ctx.createOscillator();
+
+    primaryOsc.type = 'sine';
+    primaryOsc.frequency.setValueAtTime(this.config.baseFreqHz, now);
+
+    fifthOsc.type = 'triangle';
+    fifthOsc.frequency.setValueAtTime(this.config.baseFreqHz * FIFTH_RATIO, now);
+
+    primaryOsc.connect(voiceFilter);
+    fifthOsc.connect(fifthGain);
+    primaryOsc.start(now);
+    fifthOsc.start(now);
+    graph.primaryOsc = primaryOsc;
+    graph.fifthOsc = fifthOsc;
+  }
+
+  private stopHarmonicOscillators(targetGraph?: AudioGraph): void {
+    const graph = targetGraph ?? this.graph;
+    if (!graph) return;
+    for (const key of ['primaryOsc', 'fifthOsc'] as const) {
+      const osc = graph[key];
+      graph[key] = null;
+      if (!osc) continue;
+      try {
+        osc.stop();
+      } catch {
+        // Ignore already-stopped oscillator errors.
+      }
+      safeDisconnect(osc);
+    }
+  }
+
   private canPlayChime(): boolean {
     return (
       !this.disposed &&
       this.graph !== null &&
-      this.graph.ctx.state !== 'closed' &&
+      this.graph.ctx.state === 'running' &&
       this.config.enabled &&
       this.config.mode !== 'off'
     );

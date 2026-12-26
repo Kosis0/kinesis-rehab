@@ -9,6 +9,8 @@ export const commands = {
 	vaultStatus: (options?: InvokeOptions) => __TAURI_INVOKE<VaultStatusDto>("vault_status", undefined, options),
 	createProfile: (req: CreateProfileRequestDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProfileDto>("create_profile", { req }, options),
 	listProfiles: (options?: InvokeOptions) => __TAURI_INVOKE<ProfileDto[]>("list_profiles", undefined, options),
+	selectUnprotectedProfile: (profileId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProfileDto>("select_unprotected_profile", { profileId }, options),
+	lockVault: (options?: InvokeOptions) => __TAURI_INVOKE<null>("lock_vault", undefined, options),
 	authenticatePin: (profileId: string, pin: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PinAuthResultDto_Serialize>("authenticate_pin", { profileId, pin }, options),
 	changePin: (req: ChangePinRequestDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("change_pin", { req }, options),
 	deleteProfile: (profileId: string, nowIso: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_profile", { profileId, nowIso }, options),
@@ -19,6 +21,7 @@ export const commands = {
 	recordSession: (req: RecordSessionRequestDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("record_session", { req }, options),
 	listSessions: (profileId: string, protocolId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionDto_Serialize[]>("list_sessions", { profileId, protocolId }, options),
 	recordProm: (req: RecordPromRequestDto, options?: InvokeOptions) => __TAURI_INVOKE<string>("record_prom", { req }, options),
+	listProms: (profileId: string, options?: InvokeOptions) => __TAURI_INVOKE<PromDto[]>("list_proms", { profileId }, options),
 	importPrescription: (profileId: string, prescriptionJson: string, importedAt: string, strictTrust: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ImportPrescriptionResultDto>("import_prescription", { profileId, prescriptionJson, importedAt, strictTrust }, options),
 	listPrescriptions: (profileId: string, options?: InvokeOptions) => __TAURI_INVOKE<PrescriptionDto_Serialize[]>("list_prescriptions", { profileId }, options),
 	revokePrescription: (profileId: string, prescriptionId: string, nowIso: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("revoke_prescription", { profileId, prescriptionId, nowIso }, options),
@@ -31,6 +34,8 @@ export const commands = {
 	exportProfileJson: (profileId: string, nowIso: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_profile_json", { profileId, nowIso }, options),
 	exportEncryptedBackupB64: (passphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_encrypted_backup_b64", { passphrase }, options),
 	rotateVaultDek: (nowIso: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rotate_vault_dek", { nowIso }, options),
+	recoverFromBackup: (options?: InvokeOptions) => __TAURI_INVOKE<VaultStatusDto>("recover_from_backup", undefined, options),
+	cryptographicShred: (confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("cryptographic_shred", { confirm }, options),
 	getProgressionSummary: (profileId: string, protocolId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProgressionSummaryDto_Serialize | null>("get_progression_summary", { profileId, protocolId }, options),
 	generateFhirBundle: (req: ReportRequestDto, options?: InvokeOptions) => __TAURI_INVOKE<string>("generate_fhir_bundle", { req }, options),
 	generateSoapReportHtml: (req: ReportRequestDto, options?: InvokeOptions) => __TAURI_INVOKE<string>("generate_soap_report_html", { req }, options),
@@ -240,6 +245,15 @@ export type ProgressionSummaryDto_Serialize = {
 	ldlj_delta: number | null,
 	latest_lsi_pct: number | null,
 	total_pause_events: number,
+};
+
+export type PromDto = {
+	id: string,
+	profile_id: string,
+	prom_kind: string,
+	recorded_at: string,
+	score: number | null,
+	payload_json: string,
 };
 
 export type ProtocolSummaryDto = {

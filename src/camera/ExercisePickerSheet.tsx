@@ -133,9 +133,9 @@ export function ExercisePickerSheet({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setCategory(cat.id)}
-                  className={`btn-tactile min-h-10 shrink-0 rounded-full px-4 text-xs font-bold ${
+                  className={`btn-tactile min-h-10 shrink-0 rounded-[10px] px-3.5 text-xs font-bold ${
                     active
-                      ? 'bg-[var(--accent)] text-white'
+                      ? 'btn-primary-swiss'
                       : 'border border-[var(--border-hairline)] bg-[var(--surface-well)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                   }`}
                 >
@@ -201,14 +201,14 @@ export function ExercisePickerSheet({
                       onSelectProtocol(proto.id);
                       onClose();
                     }}
-                    className={`btn-tactile flex min-h-20 items-center gap-3.5 rounded-2xl border p-2.5 text-left ${
+                    className={`btn-tactile flex min-h-20 items-center gap-3.5 rounded-[16px] border p-2.5 text-left ${
                       selected
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                        : 'border-[var(--border-hairline)] bg-[var(--surface-well)]/65 hover:border-[var(--border-strong)]'
+                        : 'border-[var(--border-hairline)] bg-[var(--surface-elevated)] hover:border-[var(--border-strong)]'
                     }`}
                   >
                     <div className="h-16 w-22 shrink-0 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)]">
-                      <ExerciseAnimatorThumbnail motionKind={g.motionKind} />
+                      {open && <ExerciseAnimatorThumbnail motionKind={g.motionKind} />}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">

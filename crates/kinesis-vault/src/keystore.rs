@@ -12,6 +12,11 @@ pub trait KeyStore: Send + Sync {
     /// Returns the existing 32-byte DEK for `account`, or generates and persists a new one.
     fn get_or_create_dek(&self, account: &str) -> Result<Zeroizing<[u8; 32]>, VaultError>;
 
+    /// Returns the existing 32-byte DEK for `account` without creating one if missing.
+    fn get_dek(&self, _account: &str) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+        Ok(None)
+    }
+
     /// Stores (or replaces) the 32-byte DEK for `account`.
     fn set_dek(&self, account: &str, dek: &[u8; 32]) -> Result<(), VaultError>;
 
@@ -51,6 +56,28 @@ impl KeyStore for OsKeyringStore {
                     .map_err(|e| VaultError::KeyStore(e.to_string()))?;
                 Ok(key)
             }
+            Err(e) => Err(VaultError::KeyStore(e.to_string())),
+        }
+    }
+
+    fn get_dek(&self, account: &str) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, account)
+            .map_err(|e| VaultError::KeyStore(e.to_string()))?;
+        match entry.get_password() {
+            Ok(hex_key) => {
+                let hex_key = Zeroizing::new(hex_key);
+                let raw = Zeroizing::new(
+                    hex::decode(hex_key.trim())
+                        .map_err(|e| VaultError::KeyStore(format!("corrupt DEK hex: {e}")))?,
+                );
+                let mut key = Zeroizing::new([0u8; 32]);
+                if raw.len() != 32 {
+                    return Err(VaultError::KeyStore("stored DEK must be 32 bytes".into()));
+                }
+                key.copy_from_slice(&raw);
+                Ok(Some(key))
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(VaultError::KeyStore(e.to_string())),
         }
     }
@@ -127,6 +154,14 @@ impl KeyStore for MemoryKeyStore {
         let copy = Zeroizing::new(*key);
         map.insert(account.to_string(), key);
         Ok(copy)
+    }
+
+    fn get_dek(&self, account: &str) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+        let map = self
+            .entries
+            .lock()
+            .map_err(|_| VaultError::KeyStore("memory keystore lock poisoned".into()))?;
+        Ok(map.get(account).map(|existing| Zeroizing::new(**existing)))
     }
 
     fn set_dek(&self, account: &str, dek: &[u8; 32]) -> Result<(), VaultError> {

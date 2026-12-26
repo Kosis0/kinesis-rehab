@@ -357,7 +357,8 @@ pub fn open_backup(passphrase: &str, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>,
     unpad_from_bucket(raw)
 }
 
-/// Atomically persists bytes to `path` via rolling encrypted `.bak`, temp file, `sync_all()`, and rename.
+/// Atomically persists bytes to `path` via atomic rolling encrypted `.bak`, temp file,
+/// `sync_all()`, retryable rename (Windows AV/Defender sharing protection), and parent dir sync.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), VaultError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -367,11 +368,31 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), VaultError> {
     if path.exists() {
         let prev = fs::read(path)?;
         let bak_path = backup_path_for(path);
-        let mut bak = open_private_write(&bak_path, true)?;
-        bak.write_all(&prev)?;
-        bak.sync_all()?;
+        write_atomic_no_backup(&bak_path, &prev)?;
     }
     write_atomic_no_backup(path, data)
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..5u32 {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let retryable = cfg!(windows)
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
+                    );
+                last_err = Some(e);
+                if !retryable || attempt == 4 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25 * (attempt as u64 + 1)));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }
 
 /// Atomically writes `data` to `path` without touching the rolling `.bak` file.
@@ -387,9 +408,20 @@ pub fn write_atomic_no_backup(path: &Path, data: &[u8]) -> Result<(), VaultError
         file.write_all(data)?;
         file.sync_all()?;
     }
-    if let Err(e) = fs::rename(&tmp_path, path) {
+    if let Err(e) = rename_with_retry(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(VaultError::Io(e));
+    }
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(d) = File::open(dir) {
+            let _ = d.sync_all();
+        }
     }
     Ok(())
 }

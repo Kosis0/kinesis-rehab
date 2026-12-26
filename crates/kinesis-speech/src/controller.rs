@@ -1,6 +1,7 @@
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::audio_input::list_input_devices;
 #[cfg(feature = "native-audio")]
@@ -66,16 +67,109 @@ struct TtsState {
     shutdown: bool,
 }
 
-/// Thread-safe mirror of status shared between the controller, audio callback, and TTS watcher.
+/// Lock-free single-producer single-consumer sample ring buffer so the OS real-time
+/// `cpal` audio callback never blocks on mutexes, allocates memory, or emits IPC.
+#[cfg(feature = "native-audio")]
+struct SpscRing {
+    buf: Box<[std::cell::UnsafeCell<f32>]>,
+    cap: usize,
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
+
+#[cfg(feature = "native-audio")]
+// Safety: strictly single producer (`cpal` callback) and single consumer (DSP thread).
+unsafe impl Sync for SpscRing {}
+#[cfg(feature = "native-audio")]
+unsafe impl Send for SpscRing {}
+
+#[cfg(feature = "native-audio")]
+impl SpscRing {
+    fn new(capacity: usize) -> Self {
+        let cap = capacity.max(2048);
+        let mut v = Vec::with_capacity(cap);
+        for _ in 0..cap {
+            v.push(std::cell::UnsafeCell::new(0.0));
+        }
+        Self {
+            buf: v.into_boxed_slice(),
+            cap,
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
+    }
+
+    fn push_slice(&self, src: &[f32]) -> usize {
+        let mut head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        let free = self.cap.saturating_sub(head.wrapping_sub(tail));
+        let count = src.len().min(free);
+        for &sample in &src[..count] {
+            let slot = head % self.cap;
+            unsafe {
+                *self.buf[slot].get() = sample;
+            }
+            head = head.wrapping_add(1);
+        }
+        self.head.store(head, Ordering::Release);
+        count
+    }
+
+    fn pop_into(&self, dst: &mut [f32]) -> usize {
+        let head = self.head.load(Ordering::Acquire);
+        let mut tail = self.tail.load(Ordering::Relaxed);
+        let avail = head.wrapping_sub(tail);
+        let count = dst.len().min(avail);
+        for out in &mut dst[..count] {
+            let slot = tail % self.cap;
+            *out = unsafe { *self.buf[slot].get() };
+            tail = tail.wrapping_add(1);
+        }
+        self.tail.store(tail, Ordering::Release);
+        count
+    }
+}
+
+/// Thread-safe mirror of status shared between the controller, audio DSP thread, and TTS watcher.
 struct SharedState {
     status: Mutex<SpeechStatus>,
     tts: Mutex<TtsState>,
     tts_wake: Condvar,
     observer: Arc<dyn SpeechObserver>,
     frame_duration_ms: f64,
+    // Lock-free atomic echo-suppression mirror so audio DSP never locks `tts`.
+    echo_speaking: AtomicBool,
+    echo_suppress_until_ms: AtomicU64,
+    echo_hangover_ms: f64,
+    echo_barge_in_rms: AtomicU32,
 }
 
 impl SharedState {
+    fn sync_echo_atomics(&self, echo: &EchoSuppressor, now_ms: f64) {
+        let speaking = echo.is_speaking();
+        self.echo_speaking.store(speaking, Ordering::Release);
+        let until = if speaking {
+            f64::INFINITY
+        } else if echo.should_suppress(now_ms, 0.0) {
+            now_ms + self.echo_hangover_ms
+        } else {
+            0.0
+        };
+        self.echo_suppress_until_ms
+            .store(until.to_bits(), Ordering::Release);
+    }
+
+    fn is_echo_suppressed_atomic(&self, now_ms: f64, rms: f32) -> bool {
+        let barge_in = f32::from_bits(self.echo_barge_in_rms.load(Ordering::Acquire));
+        if rms >= barge_in {
+            return false;
+        }
+        if self.echo_speaking.load(Ordering::Acquire) {
+            return true;
+        }
+        let until = f64::from_bits(self.echo_suppress_until_ms.load(Ordering::Acquire));
+        now_ms < until
+    }
     fn snapshot(&self) -> SpeechStatus {
         self.status
             .lock()
@@ -135,6 +229,11 @@ impl SharedState {
                 tts.started_at_ms = None;
                 tts.deadline_ms = None;
                 (false, None)
+            } else if !tts.speaker.is_available() {
+                tts.echo.set_speaking(false, now_ms);
+                tts.started_at_ms = None;
+                tts.deadline_ms = None;
+                (false, None)
             } else {
                 match tts.speaker.speak(&req.text, false) {
                     Ok(()) => {
@@ -146,7 +245,7 @@ impl SharedState {
                         (true, None)
                     }
                     Err(err) => {
-                        tts.queue.clear();
+                        // Drop only the failing cue so higher-priority pending safety cues survive.
                         tts.echo.set_speaking(false, now_ms);
                         tts.started_at_ms = None;
                         tts.deadline_ms = None;
@@ -160,6 +259,7 @@ impl SharedState {
             tts.deadline_ms = None;
             (false, None)
         };
+        self.sync_echo_atomics(&tts.echo, now_ms);
         let echo_suppressed = tts.echo.should_suppress(now_ms, 0.0);
         drop(tts);
 
@@ -182,6 +282,10 @@ pub struct SpeechController {
     shared: Arc<SharedState>,
     #[cfg(feature = "native-audio")]
     capture: Option<AudioCaptureHandle>,
+    #[cfg(feature = "native-audio")]
+    dsp_stop: Option<Arc<AtomicBool>>,
+    #[cfg(feature = "native-audio")]
+    dsp_thread: Option<JoinHandle<()>>,
     enable_watcher: bool,
     tts_watcher: Option<JoinHandle<()>>,
 }
@@ -265,7 +369,7 @@ impl SpeechController {
         };
 
         Self {
-            config,
+            config: config.clone(),
             pipeline: Arc::new(Mutex::new(pipeline)),
             shared: Arc::new(SharedState {
                 status: Mutex::new(initial_status),
@@ -273,9 +377,17 @@ impl SpeechController {
                 tts_wake: Condvar::new(),
                 observer,
                 frame_duration_ms,
+                echo_speaking: AtomicBool::new(false),
+                echo_suppress_until_ms: AtomicU64::new(0.0_f64.to_bits()),
+                echo_hangover_ms: config.hangover_ms,
+                echo_barge_in_rms: AtomicU32::new(config.barge_in_rms.to_bits()),
             }),
             #[cfg(feature = "native-audio")]
             capture: None,
+            #[cfg(feature = "native-audio")]
+            dsp_stop: None,
+            #[cfg(feature = "native-audio")]
+            dsp_thread: None,
             enable_watcher: false,
             tts_watcher: None,
         }
@@ -333,9 +445,15 @@ impl SpeechController {
 
         #[cfg(feature = "native-audio")]
         {
-            // Stop any existing stream first (never holding `pipeline` while joining).
+            // Stop any existing stream & DSP worker first.
             if let Some(mut old) = self.capture.take() {
                 old.stop();
+            }
+            if let Some(stop_flag) = self.dsp_stop.take() {
+                stop_flag.store(true, Ordering::Release);
+            }
+            if let Some(handle) = self.dsp_thread.take() {
+                let _ = handle.join();
             }
 
             {
@@ -344,22 +462,21 @@ impl SpeechController {
                 status.error = None;
             }
 
-            let pipeline_cb = Arc::clone(&self.pipeline);
-            let shared_cb = Arc::clone(&self.shared);
+            let ring = Arc::new(SpscRing::new(32_768));
+            let ring_cb = Arc::clone(&ring);
+            let sample_rate_atom = Arc::new(AtomicU32::new(48_000));
+            let channels_atom = Arc::new(AtomicU32::new(1));
+            let sr_cb = Arc::clone(&sample_rate_atom);
+            let ch_cb = Arc::clone(&channels_atom);
             let shared_err = Arc::clone(&self.shared);
 
             match AudioCaptureHandle::start(
                 target_device.clone(),
                 move |interleaved, sample_rate, channels| {
-                    let ts_ms = now_epoch_ms();
-                    let _ = process_interleaved_inner(
-                        &pipeline_cb,
-                        &shared_cb,
-                        interleaved,
-                        sample_rate,
-                        channels,
-                        ts_ms,
-                    );
+                    // Real-time audio callback: ZERO mutexes, ZERO allocations, ZERO IPC.
+                    sr_cb.store(sample_rate, Ordering::Relaxed);
+                    ch_cb.store(u32::from(channels), Ordering::Relaxed);
+                    let _ = ring_cb.push_slice(interleaved);
                 },
                 move |err_msg| {
                     let snapshot = {
@@ -379,12 +496,45 @@ impl SpeechController {
                     let dev_label = handle.format().device_name.clone();
                     let rate = handle.format().sample_rate_hz;
                     let channels = handle.format().channels;
+                    sample_rate_atom.store(rate, Ordering::Relaxed);
+                    channels_atom.store(u32::from(channels), Ordering::Relaxed);
                     if let Ok(mut p) = self.pipeline.lock() {
                         p.resampler = Resampler16k::new(rate, channels).ok();
                         p.chunker.reset();
                         p.vad.reset();
                         p.spotter.reset();
                     }
+
+                    let dsp_stop = Arc::new(AtomicBool::new(false));
+                    let dsp_stop_bg = Arc::clone(&dsp_stop);
+                    let pipeline_bg = Arc::clone(&self.pipeline);
+                    let shared_bg = Arc::clone(&self.shared);
+                    let dsp_handle = thread::Builder::new()
+                        .name("kinesis-speech-dsp".to_string())
+                        .spawn(move || {
+                            let mut buf = vec![0.0_f32; 2048];
+                            while !dsp_stop_bg.load(Ordering::Acquire) {
+                                let n = ring.pop_into(&mut buf);
+                                if n > 0 {
+                                    let sr = sample_rate_atom.load(Ordering::Relaxed);
+                                    let ch = channels_atom.load(Ordering::Relaxed) as u16;
+                                    let _ = process_interleaved_inner(
+                                        &pipeline_bg,
+                                        &shared_bg,
+                                        &buf[..n],
+                                        sr,
+                                        ch.max(1),
+                                        now_epoch_ms(),
+                                    );
+                                } else {
+                                    thread::sleep(Duration::from_millis(8));
+                                }
+                            }
+                        })
+                        .ok();
+                    self.dsp_stop = Some(dsp_stop);
+                    self.dsp_thread = dsp_handle;
+
                     self.config.device_id = Some(handle.format().device_id.clone());
                     self.capture = Some(handle);
                     let snapshot = {
@@ -495,12 +645,17 @@ impl SpeechController {
         req: SpeechCueRequest,
         now_ms: f64,
     ) -> Result<CueAction, SpeechError> {
-        let muted = self.shared.snapshot().muted;
+        let mut tts = self.shared.tts.lock().unwrap_or_else(|e| e.into_inner());
+        let muted = self
+            .shared
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .muted;
         if muted {
             return Ok(CueAction::Dropped);
         }
 
-        let mut tts = self.shared.tts.lock().unwrap_or_else(|e| e.into_inner());
         let action = tts.queue.enqueue(req, now_ms);
         let mut speak_err: Option<SpeechError> = None;
         let mut started_real = false;
@@ -508,29 +663,38 @@ impl SpeechController {
 
         match &action {
             CueAction::Speak(cue) | CueAction::Preempt(cue) => {
-                let interrupt = matches!(action, CueAction::Preempt(_)) || cue.interrupt;
-                match tts.speaker.speak(&cue.text, interrupt) {
-                    Ok(()) => {
-                        let est = estimate_utterance_ms(&cue.text);
-                        tts.echo.set_speaking(true, now_ms);
-                        tts.started_at_ms = Some(now_ms);
-                        tts.deadline_ms = Some(now_ms + est);
-                        started_real = tts.speaker.is_available();
-                        should_emit = true;
-                        self.shared.tts_wake.notify_all();
-                    }
-                    Err(err) => {
-                        tts.queue.clear();
-                        tts.echo.set_speaking(false, now_ms);
-                        tts.started_at_ms = None;
-                        tts.deadline_ms = None;
-                        should_emit = true;
-                        speak_err = Some(err);
+                if !tts.speaker.is_available() {
+                    tts.echo.set_speaking(false, now_ms);
+                    tts.started_at_ms = None;
+                    tts.deadline_ms = None;
+                    started_real = false;
+                    should_emit = true;
+                } else {
+                    let interrupt = matches!(action, CueAction::Preempt(_)) || cue.interrupt;
+                    match tts.speaker.speak(&cue.text, interrupt) {
+                        Ok(()) => {
+                            let est = estimate_utterance_ms(&cue.text);
+                            tts.echo.set_speaking(true, now_ms);
+                            tts.started_at_ms = Some(now_ms);
+                            tts.deadline_ms = Some(now_ms + est);
+                            started_real = true;
+                            should_emit = true;
+                            self.shared.tts_wake.notify_all();
+                        }
+                        Err(err) => {
+                            // Do not discard higher-priority pending cues on transient TTS error.
+                            tts.echo.set_speaking(false, now_ms);
+                            tts.started_at_ms = None;
+                            tts.deadline_ms = None;
+                            should_emit = true;
+                            speak_err = Some(err);
+                        }
                     }
                 }
             }
             CueAction::Queued | CueAction::Dropped => {}
         }
+        self.shared.sync_echo_atomics(&tts.echo, now_ms);
         let speaking = tts.echo.is_speaking();
         let echo_suppressed = tts.echo.should_suppress(now_ms, 0.0);
         drop(tts);
@@ -576,6 +740,7 @@ impl SpeechController {
             tts.echo.set_speaking(false, now_ms);
             tts.started_at_ms = None;
             tts.deadline_ms = None;
+            self.shared.sync_echo_atomics(&tts.echo, now_ms);
             self.shared.tts_wake.notify_all();
             tts.echo.should_suppress(now_ms, 0.0)
         };
@@ -651,25 +816,19 @@ impl SpeechController {
         if let Ok(handle) = thread::Builder::new()
             .name("kinesis-tts-watcher".to_string())
             .spawn(move || loop {
-                let wait_dur = {
-                    let tts = shared.tts.lock().unwrap_or_else(|e| e.into_inner());
-                    if tts.shutdown {
-                        break;
-                    }
-                    if tts.deadline_ms.is_some() {
-                        Some(Duration::from_millis(80))
-                    } else if tts.echo.should_suppress(now_epoch_ms(), 0.0) {
-                        Some(Duration::from_millis(60))
-                    } else {
-                        None
-                    }
-                };
-
+                // Single lock acquisition across predicate check and Condvar wait (no TOCTOU lost wakeup).
                 {
                     let tts = shared.tts.lock().unwrap_or_else(|e| e.into_inner());
                     if tts.shutdown {
                         break;
                     }
+                    let wait_dur = if tts.deadline_ms.is_some() {
+                        Some(Duration::from_millis(80))
+                    } else if tts.echo.should_suppress(now_epoch_ms(), 0.0) {
+                        Some(Duration::from_millis(60))
+                    } else {
+                        None
+                    };
                     let _guard = match wait_dur {
                         Some(dur) => {
                             shared
@@ -680,6 +839,9 @@ impl SpeechController {
                         }
                         None => shared.tts_wake.wait(tts).unwrap_or_else(|e| e.into_inner()),
                     };
+                    if _guard.shutdown {
+                        break;
+                    }
                 }
 
                 if let Some(updated) = shared.poll_tts_completion(now_epoch_ms()) {
@@ -695,6 +857,15 @@ impl SpeechController {
 impl Drop for SpeechController {
     fn drop(&mut self) {
         let _ = self.stop();
+        #[cfg(feature = "native-audio")]
+        {
+            if let Some(stop_flag) = self.dsp_stop.take() {
+                stop_flag.store(true, Ordering::Release);
+            }
+            if let Some(handle) = self.dsp_thread.take() {
+                let _ = handle.join();
+            }
+        }
         {
             let mut tts = self.shared.tts.lock().unwrap_or_else(|e| e.into_inner());
             tts.shutdown = true;
@@ -759,14 +930,18 @@ fn process_mono_16k_inner(
 
     {
         let mut p_guard = pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        let p = &mut *p_guard;
+        let AudioPipeline {
+            chunker,
+            vad,
+            spotter,
+            router,
+            last_status_emit_ms,
+            last_emitted_vad,
+            last_emitted_echo,
+            last_emitted_state,
+            ..
+        } = &mut *p_guard;
         let frame_dur = shared.frame_duration_ms;
-
-        // Split fields cleanly so the chunker closure can borrow VAD/spotter/router.
-        let mut chunker = std::mem::replace(
-            &mut p.chunker,
-            FrameChunker::new(1).expect("placeholder frame_len=1"),
-        );
 
         let mut latest_rms = 0.0_f32;
         let mut latest_vad = false;
@@ -775,13 +950,17 @@ fn process_mono_16k_inner(
 
         chunker.push(samples_16k, |frame| {
             any_frame = true;
-            let decision = p.vad.process_frame(frame);
-            latest_rms = decision.rms;
-
-            let suppressed = {
-                let tts = shared.tts.lock().unwrap_or_else(|e| e.into_inner());
-                tts.echo.should_suppress(now_ms, decision.rms)
+            // Compute raw RMS and check lock-free echo suppression BEFORE running VAD so
+            // loudspeaker TTS never poisons EnergyVad's adaptive noise floor.
+            let raw_rms = if frame.is_empty() {
+                0.0
+            } else {
+                let sum_sq: f32 = frame.iter().map(|s| s * s).sum();
+                (sum_sq / frame.len() as f32).sqrt()
             };
+            latest_rms = raw_rms;
+
+            let suppressed = shared.is_echo_suppressed_atomic(now_ms, raw_rms);
             latest_suppressed = suppressed;
 
             if suppressed {
@@ -789,19 +968,16 @@ fn process_mono_16k_inner(
                 return;
             }
 
+            let decision = vad.process_frame(frame);
+            latest_rms = decision.rms;
             latest_vad = decision.is_speech;
-            p.spotter.feed_samples(frame);
-            while let Some(hit) = p.spotter.poll_hit() {
-                if let Some(ev) = p
-                    .router
-                    .accept(&hit.keyword, hit.confidence, frame_dur, now_ms)
-                {
+            spotter.feed_samples(frame);
+            while let Some(hit) = spotter.poll_hit() {
+                if let Some(ev) = router.accept(&hit.keyword, hit.confidence, frame_dur, now_ms) {
                     events.push(ev);
                 }
             }
         });
-
-        p.chunker = chunker;
 
         if any_frame {
             // Map RMS roughly into [0, 1] with mild gain for UI level meter responsiveness.
@@ -818,18 +994,18 @@ fn process_mono_16k_inner(
                 status.clone()
             };
 
-            let state_changed = snapshot.vad_active != p.last_emitted_vad
-                || snapshot.echo_suppressed != p.last_emitted_echo
-                || snapshot.state != p.last_emitted_state
+            let state_changed = snapshot.vad_active != *last_emitted_vad
+                || snapshot.echo_suppressed != *last_emitted_echo
+                || snapshot.state != *last_emitted_state
                 || !events.is_empty();
-            let due = now_ms < p.last_status_emit_ms
-                || (now_ms - p.last_status_emit_ms) >= STATUS_THROTTLE_MS;
+            let due = now_ms < *last_status_emit_ms
+                || (now_ms - *last_status_emit_ms) >= STATUS_THROTTLE_MS;
 
             if state_changed || due {
-                p.last_emitted_vad = snapshot.vad_active;
-                p.last_emitted_echo = snapshot.echo_suppressed;
-                p.last_emitted_state = snapshot.state;
-                p.last_status_emit_ms = now_ms;
+                *last_emitted_vad = snapshot.vad_active;
+                *last_emitted_echo = snapshot.echo_suppressed;
+                *last_emitted_state = snapshot.state;
+                *last_status_emit_ms = now_ms;
                 emit_status = Some(snapshot);
             }
         }
@@ -855,10 +1031,8 @@ fn estimate_utterance_ms(text: &str) -> f64 {
 }
 
 fn now_epoch_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or(0.0)
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
 #[cfg(test)]

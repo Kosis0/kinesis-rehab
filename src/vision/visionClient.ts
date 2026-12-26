@@ -196,6 +196,7 @@ export class VisionClient {
       worker.onmessage = (ev) => this.handleMessage(ev.data);
       worker.onerror = (ev) => {
         this._inFlight = false;
+        this.initialized = false;
         this.callbacks.onError?.({
           code: 'WORKER_ERROR',
           message: ev?.message || 'Unhandled Vision Worker error.',
@@ -223,9 +224,24 @@ export class VisionClient {
     this.droppedSinceLast = 0;
     const safeTsMs = Number.isFinite(tsMs) ? tsMs : 0;
 
-    const bitmapPromise = this.customCreateBitmapFn
-      ? this.customCreateBitmapFn(source)
-      : this.downscaler.capture(source, this._inferenceWidth);
+    let bitmapPromise: Promise<ImageBitmap>;
+    try {
+      bitmapPromise = this.customCreateBitmapFn
+        ? this.customCreateBitmapFn(source)
+        : this.downscaler.capture(source, this._inferenceWidth);
+    } catch (err) {
+      this._inFlight = false;
+      this._droppedFrames += 1;
+      this.droppedSinceLast += dropped + 1;
+      if (!this.disposed) {
+        this.callbacks.onError?.({
+          code: 'BITMAP_ERROR',
+          message: formatError(err),
+          recoverable: true,
+        });
+      }
+      return false;
+    }
 
     void bitmapPromise.then(
       (bitmap) => {
@@ -377,17 +393,30 @@ export class VisionClient {
     const worker = this.worker;
     this.worker = null;
     if (!worker) return;
-    worker.onmessage = null;
     worker.onerror = null;
+    let terminated = false;
+    const forceTerminate = () => {
+      if (terminated) return;
+      terminated = true;
+      worker.onmessage = null;
+      try {
+        worker.terminate();
+      } catch {
+        // Ignore terminate failure.
+      }
+    };
+    const timer = globalThis.setTimeout(forceTerminate, 150);
+    worker.onmessage = (ev) => {
+      if (ev?.data?.type === 'disposed') {
+        globalThis.clearTimeout(timer);
+        forceTerminate();
+      }
+    };
     try {
       worker.postMessage({ type: 'dispose' });
     } catch {
-      // Ignore postMessage failure on an already-terminated worker.
-    }
-    try {
-      worker.terminate();
-    } catch {
-      // Ignore terminate failure.
+      globalThis.clearTimeout(timer);
+      forceTerminate();
     }
   }
 

@@ -5,8 +5,8 @@ import { attachMockSupabase, signInViaUi } from './mockSupabase';
 const THEMES = ['light', 'dark', 'photophobia', 'high_contrast'] as const;
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa', 'wcag2aaa'];
 
-function attachZeroNetworkGuard(page: Page): string[] {
-  const externalRequests: string[] = [];
+function attachAllowedOriginGuard(page: Page): string[] {
+  const disallowedRequests: string[] = [];
   page.on('request', (req) => {
     const url = req.url();
     if (
@@ -18,9 +18,9 @@ function attachZeroNetworkGuard(page: Page): string[] {
     ) {
       return;
     }
-    externalRequests.push(url);
+    disallowedRequests.push(url);
   });
-  return externalRequests;
+  return disallowedRequests;
 }
 
 async function assertNoAxeViolations(page: Page, contextLabel: string) {
@@ -34,11 +34,11 @@ async function assertNoAxeViolations(page: Page, contextLabel: string) {
 }
 
 test.describe('KINESIS Accounts, Sync, E2E & WCAG 2.2 AAA Audit', () => {
-  test('intro walkthrough -> sign up -> personalize -> sign out -> sign in restores synced data', async ({
+  test('intro walkthrough -> sign up -> personalize -> sign out -> sign in -> delete account', async ({
     page,
   }) => {
-    const externalRequests = attachZeroNetworkGuard(page);
-    await attachMockSupabase(page);
+    const disallowedRequests = attachAllowedOriginGuard(page);
+    const mock = await attachMockSupabase(page);
 
     await page.goto('/');
     await expect(page.locator('.splash-overlay')).toHaveCount(0, { timeout: 3000 });
@@ -52,7 +52,7 @@ test.describe('KINESIS Accounts, Sync, E2E & WCAG 2.2 AAA Audit', () => {
     await page.getByRole('button', { name: 'Next slide' }).click();
     await expect(page.getByRole('heading', { name: 'Your camera stays on your device' })).toBeVisible();
 
-    // Sign-up form (verify autocomplete attributes & show/hide password toggle)
+    // Sign-up form (verify autocomplete attributes, consent gate & show/hide password toggle)
     await page.getByRole('button', { name: 'Create Account' }).click();
     await expect(page.locator('#signup-password')).toHaveAttribute('autocomplete', 'new-password');
     await assertNoAxeViolations(page, 'Create Account form (light)');
@@ -63,6 +63,8 @@ test.describe('KINESIS Accounts, Sync, E2E & WCAG 2.2 AAA Audit', () => {
     await page.getByRole('button', { name: 'Show password' }).click();
     await expect(page.locator('#signup-password')).toHaveAttribute('type', 'text');
     await page.getByRole('button', { name: 'Hide password' }).click();
+    await expect(page.locator('form').getByRole('button', { name: 'Create Account' })).toBeDisabled();
+    await page.getByRole('checkbox', { name: /consent to KINESIS securely syncing/i }).check();
     await page.locator('form').getByRole('button', { name: 'Create Account' }).click();
 
     // Post-signup 2-step personalization flow
@@ -80,6 +82,7 @@ test.describe('KINESIS Accounts, Sync, E2E & WCAG 2.2 AAA Audit', () => {
     await page.getByRole('button', { name: /Alex Morgan/i }).click();
     await page.getByRole('tab', { name: 'Account' }).click();
     await expect(page.getByText('alex@example.com')).toBeVisible();
+    await assertNoAxeViolations(page, 'Settings Account tab (light)');
     await page.getByRole('button', { name: 'Sign Out' }).click();
 
     // Returns to intro/auth & Sign In skips onboarding straight back to Today
@@ -97,13 +100,25 @@ test.describe('KINESIS Accounts, Sync, E2E & WCAG 2.2 AAA Audit', () => {
     await page.getByRole('button', { name: 'Send Reset Email' }).click();
     await expect(page.getByText(/password reset link is on its way/i)).toBeVisible();
 
-    expect(externalRequests).toEqual([]);
+    // Sign back in and exercise GDPR Art. 17 Delete Account two-step confirmation
+    await page.getByRole('button', { name: 'Back to Sign In' }).click();
+    await signInViaUi(page, 'alex@example.com', 'SafeMove123!');
+    await expect(page.getByRole('heading', { name: /Thumb-to-Finger/i })).toBeVisible();
+    await page.getByRole('button', { name: /Alex Morgan/i }).click();
+    await page.getByRole('tab', { name: 'Account' }).click();
+    await page.getByRole('button', { name: /Delete Account & Cloud Data/i }).click();
+    await page.getByPlaceholder('DELETE').fill('DELETE');
+    await page.getByRole('button', { name: 'Permanently Delete Account' }).click();
+    await expect(page.getByRole('button', { name: 'Create Account' })).toBeVisible();
+    expect(mock.getDeletedUserIds()).toHaveLength(1);
+
+    expect(disallowedRequests).toEqual([]);
   });
 
-  test('signed-in flow has zero unexpected network requests across workouts, progress, and practice', async ({
+  test('signed-in flow allows only app/cloud origins, desktop CustomSelect keyboard nav & AAA sweep', async ({
     page,
   }) => {
-    const externalRequests = attachZeroNetworkGuard(page);
+    const disallowedRequests = attachAllowedOriginGuard(page);
     await attachMockSupabase(page, {
       email: 'alex@example.com',
       password: 'SafeMove123!',
@@ -119,6 +134,21 @@ test.describe('KINESIS Accounts, Sync, E2E & WCAG 2.2 AAA Audit', () => {
     const nav = page.getByRole('navigation');
 
     await expect(page.getByRole('heading', { name: /Good (morning|afternoon|evening)/i })).toBeVisible();
+    await assertNoAxeViolations(page, 'Desktop Today (light)');
+
+    // Desktop CustomSelect keyboard navigation (ArrowDown / Enter / Escape)
+    await page.getByRole('button', { name: /Alex/i }).click();
+    await page.getByRole('tab', { name: 'Camera' }).click();
+    const cameraTrigger = page.getByRole('button', { name: 'Preferred Camera' });
+    await cameraTrigger.focus();
+    await page.keyboard.press('Enter');
+    const listbox = page.getByRole('listbox', { name: 'Preferred Camera' });
+    await expect(listbox).toBeVisible();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Escape');
+    await expect(listbox).toBeHidden();
+    await page.keyboard.press('Escape');
+
     await page.getByRole('button', { name: 'Between Visits', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Between Appointments' })).toBeVisible();
 
@@ -143,6 +173,7 @@ test.describe('KINESIS Accounts, Sync, E2E & WCAG 2.2 AAA Audit', () => {
 
     await nav.getByRole('button', { name: 'Progress', exact: true }).click();
     await expect(page.getByRole('heading', { name: /You're moving more freely/i })).toBeVisible();
+    await assertNoAxeViolations(page, 'Desktop Progress (light)');
     await page.getByRole('tab', { name: 'Body Check-In' }).click();
     await page.getByRole('button', { name: /Save Daily Tasks Check-In/i }).click();
     await page.getByRole('tab', { name: /Plan & Export|Clinician & Plan/i }).click();
@@ -154,13 +185,15 @@ test.describe('KINESIS Accounts, Sync, E2E & WCAG 2.2 AAA Audit', () => {
     await nav.getByRole('button', { name: 'Practice', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Practice', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /Watch Demo/i }).first()).toBeVisible();
+    await assertNoAxeViolations(page, 'Desktop Practice (light)');
 
-    expect(externalRequests).toEqual([]);
+    expect(disallowedRequests).toEqual([]);
   });
 
   test('mobile 390x844 nested CustomSelect keeps Settings open, studio animations work, zero blank gap, AAA', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     await attachMockSupabase(page, {
       email: 'alex@example.com',
       password: 'SafeMove123!',

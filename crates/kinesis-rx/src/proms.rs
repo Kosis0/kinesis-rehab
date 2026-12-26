@@ -9,7 +9,7 @@ pub const MCID_NDI_PCT: f64 = 15.0;
 
 /// Checks whether a PROM score change meets or exceeds its published MCID threshold.
 pub fn is_mcid_improved(baseline: f64, latest: f64, mcid: f64, higher_is_better: bool) -> bool {
-    if !baseline.is_finite() || !latest.is_finite() || !mcid.is_finite() {
+    if !baseline.is_finite() || !latest.is_finite() || !mcid.is_finite() || mcid <= 0.0 {
         return false;
     }
     if higher_is_better {
@@ -28,6 +28,8 @@ pub enum PromError {
     OutOfRange { value: f64, min: f64, max: f64 },
     #[error("QuickDASH requires at least 10 answered items out of 11, got {0}")]
     QuickDashTooFewItems(usize),
+    #[error("NDI requires at least 9 answered items out of 10, got {0}")]
+    NdiTooFewItems(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,22 +124,33 @@ pub struct NdiResult {
     pub disability_pct_0_100: f64,
 }
 
-pub fn score_ndi(responses: &[u8; 10]) -> Result<NdiResult, PromError> {
+pub fn score_ndi_with_optional(responses: &[Option<u8>; 10]) -> Result<NdiResult, PromError> {
     let mut raw: u8 = 0;
-    for &v in responses {
-        if v > 5 {
+    let mut answered = 0usize;
+    for v in responses.iter().flatten() {
+        if *v > 5 {
             return Err(PromError::OutOfRange {
-                value: v as f64,
+                value: *v as f64,
                 min: 0.0,
                 max: 5.0,
             });
         }
-        raw += v;
+        raw += *v;
+        answered += 1;
     }
+    if answered < 9 {
+        return Err(PromError::NdiTooFewItems(answered));
+    }
+    let max_possible = (answered as f64) * 5.0;
     Ok(NdiResult {
         raw_sum_0_50: raw,
-        disability_pct_0_100: (raw as f64) * 2.0,
+        disability_pct_0_100: (raw as f64 / max_possible) * 100.0,
     })
+}
+
+pub fn score_ndi(responses: &[u8; 10]) -> Result<NdiResult, PromError> {
+    let opts: [Option<u8>; 10] = std::array::from_fn(|i| Some(responses[i]));
+    score_ndi_with_optional(&opts)
 }
 
 #[cfg(test)]

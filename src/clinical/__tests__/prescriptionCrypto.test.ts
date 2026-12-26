@@ -40,12 +40,36 @@ describe('prescriptionCrypto (Ed25519 offline signing)', () => {
     expect(text).toContain('"ortho_shoulder_abduction"');
   });
 
-  it('produces deterministic SHA-256 hex fingerprints', async () => {
+  it('produces deterministic XXXX-XXXX-XXXX-XXXX SHA-256 fingerprints matching Rust', async () => {
     const kp = await generateClinicianKeypair();
     const fp1 = await computeKeyFingerprint(kp.publicKeyB64);
     const fp2 = await computeKeyFingerprint(kp.publicKeyB64);
-    expect(fp1).toMatch(/^[0-9a-f]{64}$/);
+    expect(fp1).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
     expect(fp1).toBe(fp2);
+  });
+
+  it('canonicalizes integer-valued floats without trailing .0 and rounds to 2 decimals', () => {
+    const rx = makeSampleUnsigned();
+    rx.items[0]!.target_rom_deg = 95.0;
+    rx.items[0]!.clinician_ceiling_deg = 115.256;
+    const text = new TextDecoder().decode(canonicalUnsignedPrescriptionBytes(rx));
+    expect(text).toContain('"target_rom_deg":95,');
+    expect(text).toContain('"clinician_ceiling_deg":115.26,');
+  });
+
+  it('rejects non-RFC3339 timestamps and out-of-range prescription bounds', async () => {
+    const kp = await generateClinicianKeypair();
+    const badTs = makeSampleUnsigned();
+    badTs.issued_at_iso = '2026-12-25';
+    await expect(signPrescription(badTs, kp)).rejects.toThrow(/RFC 3339/i);
+
+    const badRom = makeSampleUnsigned();
+    badRom.items[0]!.clinician_ceiling_deg = 190;
+    await expect(signPrescription(badRom, kp)).rejects.toThrow(/Invalid prescription item/i);
+
+    const badSets = makeSampleUnsigned();
+    badSets.items[0]!.sets = 21;
+    await expect(signPrescription(badSets, kp)).rejects.toThrow(/Invalid prescription item/i);
   });
 
   it('round-trips sign -> parse -> verify cleanly', async () => {

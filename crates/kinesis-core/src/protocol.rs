@@ -28,10 +28,19 @@ pub enum PromKind {
     Psfs,
     #[serde(rename = "QuickDASH")]
     QuickDash,
-    #[serde(rename = "KOOS_JR")]
+    #[serde(rename = "KOOS-JR", alias = "KOOS_JR")]
     KoosJr,
     #[serde(rename = "NDI")]
     Ndi,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AngleMode {
+    #[default]
+    Interior,
+    DeviationFromStraight,
+    Craniovertebral,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +56,8 @@ pub struct ProtocolJoint {
     pub vertex: String,
     pub distal: String,
     pub projection: ProjectionPlane,
+    #[serde(default)]
+    pub angle_mode: AngleMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -142,11 +153,47 @@ impl ExerciseProtocol {
             {
                 return Err(err("entry_deg must be > rest_max_deg"));
             }
-            if !self.fsm.target_deg.is_finite() || self.fsm.target_deg <= self.fsm.entry_deg {
-                return Err(err("target_deg must be > entry_deg"));
+            if !self.fsm.target_deg.is_finite()
+                || self.fsm.target_deg <= self.fsm.entry_deg
+                || self.fsm.target_deg > 180.0
+            {
+                return Err(err("target_deg must be > entry_deg and <= 180"));
             }
-            if self.primary_joint.is_none() {
-                return Err(err("full_body/balance protocol requires primary_joint"));
+            if !self.fsm.exit_deg.is_finite()
+                || self.fsm.exit_deg < 0.0
+                || self.fsm.exit_deg >= self.fsm.target_deg
+            {
+                return Err(err("exit_deg must be finite, >= 0, and < target_deg"));
+            }
+            if !self.fsm.hold_ms.is_finite() || self.fsm.hold_ms < 0.0 {
+                return Err(err("hold_ms must be finite and >= 0"));
+            }
+            if !self.fsm.min_rep_ms.is_finite() || self.fsm.min_rep_ms <= 0.0 {
+                return Err(err("min_rep_ms must be finite and > 0"));
+            }
+            let Some(joint) = &self.primary_joint else {
+                return Err(err(
+                    "full_body/balance/posture protocol requires primary_joint",
+                ));
+            };
+            for lm_name in [&joint.proximal, &joint.vertex, &joint.distal] {
+                if crate::biomechanics::landmark_id_from_name(lm_name).is_none() {
+                    return Err(ProtocolError::Invalid {
+                        id: self.id.clone(),
+                        reason: format!("unknown primary_joint landmark '{lm_name}'"),
+                    });
+                }
+            }
+        }
+        if !self.safety.max_session_min.is_finite() || self.safety.max_session_min <= 0.0 {
+            return Err(err("safety.max_session_min must be > 0"));
+        }
+        for rule in &self.compensations {
+            if !rule.max_value.is_finite() || rule.max_value <= 0.0 {
+                return Err(err("compensation max_value must be > 0"));
+            }
+            if !rule.debounce_ms.is_finite() || rule.debounce_ms < 0.0 {
+                return Err(err("compensation debounce_ms must be >= 0"));
             }
         }
         if !(self.reference_trajectory.is_empty() || self.reference_trajectory.len() == 64) {

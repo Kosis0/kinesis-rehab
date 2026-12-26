@@ -130,12 +130,16 @@ pub fn verify_speech_models(models_dir: &Path) -> Vec<SpeechModelCheck> {
                     Ok(actual) if actual.eq_ignore_ascii_case(&e.sha256) => {
                         if check_extracted && !extracted_dir_present {
                             (
-                                true,
-                                "SHA-256 verified, but extracted KWS int8 directory is incomplete"
+                                false,
+                                "Archive SHA-256 verified, but extracted KWS int8 directory is missing or incomplete"
                                     .to_string(),
                             )
                         } else {
-                            (true, "SHA-256 verified".to_string())
+                            (
+                                true,
+                                "SHA-256 verified (archive pinned; runtime currently uses energy VAD + OS TTS)"
+                                    .to_string(),
+                            )
                         }
                     }
                     Ok(actual) => (

@@ -27,6 +27,12 @@ export function triggerHaptic(kind: HapticKind, opts?: TriggerHapticOptions): bo
   ) {
     return false;
   }
+  if (
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return false;
+  }
   try {
     navigator.vibrate(HAPTIC_PATTERNS[kind]);
     return true;

@@ -767,6 +767,7 @@ function computeAverageFingerCurlDeg(hand: ProcessHandResult): number {
 
 export class FineMotorRepBridge {
   private lastProtocolId: string | null = null;
+  private lastHandSeenMs: number | null = null;
 
   // Thumb opposition state
   private lastCountedCorrectTaps = 0;
@@ -787,6 +788,13 @@ export class FineMotorRepBridge {
     this.lastProtocolId = protocolId;
 
     if (!hand) {
+      if (
+        this.lastHandSeenMs !== null &&
+        Number.isFinite(nowMs) &&
+        nowMs - this.lastHandSeenMs > 1500
+      ) {
+        this.reset();
+      }
       return {
         completedRep: false,
         phase: 'idle',
@@ -796,6 +804,10 @@ export class FineMotorRepBridge {
             ? 'Show your open hand in view'
             : 'Show your hand to begin tapping',
       };
+    }
+
+    if (Number.isFinite(nowMs)) {
+      this.lastHandSeenMs = nowMs;
     }
 
     if (protocolId === 'hand_thumb_opposition') {
@@ -815,6 +827,7 @@ export class FineMotorRepBridge {
   }
 
   reset(): void {
+    this.lastHandSeenMs = null;
     this.lastCountedCorrectTaps = 0;
     this.lastCountedTotalTaps = 0;
     this.gripState = 'idle';
@@ -835,9 +848,8 @@ export class FineMotorRepBridge {
     }
 
     const deltaCorrect = curCorrect - this.lastCountedCorrectTaps;
-    const deltaTotal = curTotal - this.lastCountedTotalTaps;
 
-    if (deltaCorrect >= OPPOSITION_TAPS_PER_REP || deltaTotal >= OPPOSITION_TAPS_PER_REP) {
+    if (deltaCorrect >= OPPOSITION_TAPS_PER_REP) {
       this.lastCountedCorrectTaps = curCorrect;
       this.lastCountedTotalTaps = curTotal;
       return {
@@ -848,8 +860,7 @@ export class FineMotorRepBridge {
       };
     }
 
-    const cycleProgressTaps = Math.max(deltaCorrect, deltaTotal);
-    if (cycleProgressTaps <= 0) {
+    if (deltaCorrect <= 0) {
       return {
         completedRep: false,
         phase: 'idle',
@@ -858,11 +869,11 @@ export class FineMotorRepBridge {
       };
     }
 
-    const clampedIdx = Math.min(OPPOSITION_NEXT_FINGER_LABELS.length - 1, cycleProgressTaps);
+    const clampedIdx = Math.min(OPPOSITION_NEXT_FINGER_LABELS.length - 1, deltaCorrect);
     return {
       completedRep: false,
       phase: 'ascending',
-      progress01: clamp01(cycleProgressTaps / OPPOSITION_TAPS_PER_REP),
+      progress01: clamp01(deltaCorrect / OPPOSITION_TAPS_PER_REP),
       label: OPPOSITION_NEXT_FINGER_LABELS[clampedIdx]!,
     };
   }
@@ -1001,6 +1012,7 @@ export function evaluateSmartFramingReadiness(
   output: VisionFrameOutput | null,
   postureMode: PostureSupportMode,
   protocolId?: string,
+  mirrored = true,
 ): SmartFramingReadinessResult {
   if (!output) {
     return {
@@ -1088,7 +1100,8 @@ export function evaluateSmartFramingReadiness(
     };
   }
 
-  const midX = (lSh.x + rSh.x) * 0.5;
+  const rawMidX = (lSh.x + rSh.x) * 0.5;
+  const midX = mirrored ? 1 - rawMidX : rawMidX;
   const midY = (lSh.y + rSh.y) * 0.5;
 
   if (useSeatedRules) {

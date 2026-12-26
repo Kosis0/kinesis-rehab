@@ -145,6 +145,52 @@ pub struct KinesisSessionWasm {
     bio: BiomechanicsEngine,
     opposition: ThumbOppositionTracker,
     gestures: AdaptiveGestureClassifier,
+    cached_opposition_taps: u32,
+    cached_opposition_summary: OppositionSummary,
+}
+
+fn required_readiness_indices(protocol: &ExerciseProtocol, active_side: ActiveSide) -> Vec<usize> {
+    use PoseLandmarkId::*;
+    let mut indices = vec![LeftShoulder.idx(), RightShoulder.idx()];
+    let id_opt = |n: &str| crate::biomechanics::landmark_id_from_name(n).map(|id| id.idx());
+    if let Some(joint) = &protocol.primary_joint {
+        for name in [&joint.proximal, &joint.vertex, &joint.distal] {
+            if let Some(idx) = id_opt(name) {
+                if !indices.contains(&idx) {
+                    indices.push(idx);
+                }
+            }
+        }
+    }
+    match protocol.id.as_str() {
+        "ortho_seated_knee_extension" | "ortho_hip_abduction" | "balance_sit_to_stand" => {
+            for id in [
+                LeftHip, RightHip, LeftKnee, RightKnee, LeftAnkle, RightAnkle,
+            ] {
+                if !indices.contains(&id.idx()) {
+                    indices.push(id.idx());
+                }
+            }
+        }
+        "posture_cervical_reset" => {
+            for id in [Nose, LeftEar, RightEar] {
+                if !indices.contains(&id.idx()) {
+                    indices.push(id.idx());
+                }
+            }
+        }
+        _ => {
+            for id in [LeftHip, RightHip, LeftElbow, RightElbow] {
+                if !indices.contains(&id.idx()) {
+                    indices.push(id.idx());
+                }
+            }
+        }
+    }
+    if active_side == ActiveSide::Right && !indices.contains(&RightElbow.idx()) {
+        indices.push(RightElbow.idx());
+    }
+    indices
 }
 
 #[wasm_bindgen]
@@ -153,11 +199,15 @@ impl KinesisSessionWasm {
     pub fn new(protocol_json: &str) -> Result<KinesisSessionWasm, JsValue> {
         let protocol = ExerciseProtocol::from_json(protocol_json)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let opposition = ThumbOppositionTracker::default();
+        let cached_opposition_summary = opposition.summary();
         Ok(Self {
             ik: IkSolver::new(SegmentLengths::default(), AnatomicalLimits::default()),
             bio: BiomechanicsEngine::new(protocol),
-            opposition: ThumbOppositionTracker::default(),
+            opposition,
             gestures: AdaptiveGestureClassifier::default(),
+            cached_opposition_taps: 0,
+            cached_opposition_summary,
         })
     }
 
@@ -204,14 +254,7 @@ impl KinesisSessionWasm {
     ) -> Result<JsValue, JsValue> {
         let pose: PoseFrame = serde_wasm_bindgen::from_value(pose_js)
             .map_err(|e| JsValue::from_str(&format!("invalid PoseFrame: {e}")))?;
-        let req_indices = [
-            PoseLandmarkId::LeftShoulder.idx(),
-            PoseLandmarkId::RightShoulder.idx(),
-            PoseLandmarkId::LeftHip.idx(),
-            PoseLandmarkId::RightHip.idx(),
-            PoseLandmarkId::LeftElbow.idx(),
-            PoseLandmarkId::RightElbow.idx(),
-        ];
+        let req_indices = required_readiness_indices(self.bio.protocol(), self.bio.active_side());
         let readiness = evaluate_camera_readiness(
             &pose,
             self.bio.protocol().required_plane,
@@ -265,15 +308,22 @@ impl KinesisSessionWasm {
             curls[3].total_flexion_deg(),
             curls[4].total_flexion_deg(),
         ];
-        let enslaving_index = compute_enslaving_index(totals, 1);
         let tap_finger = self.opposition.update(hand);
-        let opposition_summary = self.opposition.summary();
+        if tap_finger.is_some() || self.cached_opposition_taps == 0 {
+            let summary = self.opposition.summary();
+            if summary.tap_count != self.cached_opposition_taps || tap_finger.is_some() {
+                self.cached_opposition_taps = summary.tap_count;
+                self.cached_opposition_summary = summary;
+            }
+        }
+        let target_digit = tap_finger.map_or(1, |idx| (idx + 1).min(4));
+        let enslaving_index = compute_enslaving_index(totals, target_digit);
         let gesture = self.gestures.update(hand);
         let payload = ProcessHandPayload {
             curls,
             enslaving_index,
             tap_finger,
-            opposition_summary,
+            opposition_summary: self.cached_opposition_summary.clone(),
             gesture,
         };
         to_js_json(&payload)
@@ -307,10 +357,15 @@ impl KinesisSessionWasm {
         confidence: f64,
     ) -> Result<JsValue, JsValue> {
         let mut pose = unpack_pose_flat(ts_ms, world_xyzv, image_xy)?;
+        let safe_conf = if confidence.is_finite() {
+            confidence.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let ik_res = self.ik.solve_with_ts(&pose.world_landmarks, pose.ts_ms);
         pose.world_landmarks = ik_res.landmarks;
 
-        let (telemetry, completed_rep) = self.bio.update(&pose, confidence);
+        let (telemetry, completed_rep) = self.bio.update(&pose, safe_conf);
         let payload = ProcessPoseFastPayload {
             telemetry,
             completed_rep,
@@ -329,14 +384,7 @@ impl KinesisSessionWasm {
         mean_luma: f64,
     ) -> Result<JsValue, JsValue> {
         let pose = unpack_pose_flat(ts_ms, world_xyzv, image_xy)?;
-        let req_indices = [
-            PoseLandmarkId::LeftShoulder.idx(),
-            PoseLandmarkId::RightShoulder.idx(),
-            PoseLandmarkId::LeftHip.idx(),
-            PoseLandmarkId::RightHip.idx(),
-            PoseLandmarkId::LeftElbow.idx(),
-            PoseLandmarkId::RightElbow.idx(),
-        ];
+        let req_indices = required_readiness_indices(self.bio.protocol(), self.bio.active_side());
         let readiness = evaluate_camera_readiness(
             &pose,
             self.bio.protocol().required_plane,
@@ -354,6 +402,8 @@ impl KinesisSessionWasm {
         self.ik.reset_state();
         self.bio.reset();
         self.opposition = ThumbOppositionTracker::default();
+        self.cached_opposition_taps = 0;
+        self.cached_opposition_summary = self.opposition.summary();
         self.gestures = AdaptiveGestureClassifier::default();
     }
 }

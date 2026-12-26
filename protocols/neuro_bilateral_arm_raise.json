@@ -7,7 +7,7 @@
   "modality": "full_body",
   "required_plane": "coronal",
   "coding": {
-    "loinc": "41357-5",
+    "loinc": "41359-1",
     "snomed_body_site": "16982005",
     "ucum_unit": "deg"
   },

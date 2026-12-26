@@ -4,6 +4,7 @@ import {
   detectWasmSimd,
   fetchVerifiedAsset,
   loadModelManifest,
+  ModelAssetFetchError,
   normalizeModelsBaseUrl,
   type ModelManifest,
 } from './modelVerifier';
@@ -108,7 +109,7 @@ function createOwnedGlSurface(
   delegate: VisionDelegate,
   onUnexpectedLoss?: () => void,
 ): OwnedGlSurface | null {
-  if (typeof OffscreenCanvas === 'undefined') return null;
+  if (delegate === 'CPU' || typeof OffscreenCanvas === 'undefined') return null;
   const canvas = new OffscreenCanvas(1, 1);
   let gl: WebGL2RenderingContext | WebGLRenderingContext | null = null;
   try {
@@ -116,7 +117,7 @@ function createOwnedGlSurface(
   } catch {
     gl = null;
   }
-  if (delegate === 'GPU' && (!gl || gl.isContextLost())) {
+  if (!gl || gl.isContextLost()) {
     try {
       canvas.width = 0;
       canvas.height = 0;
@@ -218,6 +219,7 @@ export class MediaPipeVisionProvider implements VisionProvider {
   private poseLiteBytes: Uint8Array | null = null;
   private poseFullBytes: Uint8Array | null = null;
   private handBytes: Uint8Array | null = null;
+  private verifiedWasmBytes: Uint8Array | null = null;
 
   private poseLandmarker: PoseLandmarker | null = null;
   private handLandmarker: HandLandmarker | null = null;
@@ -325,16 +327,18 @@ export class MediaPipeVisionProvider implements VisionProvider {
           : Promise.resolve(null),
         this.ensurePoseBytes(this._tier, true),
         needsHandsAtInit ? this.ensureHandBytes() : Promise.resolve(null),
-        this.loadModuleFactory(),
       ]);
+
+      if (wasmRes) {
+        this.verifiedWasmBytes = wasmRes.bytes;
+        allVerified = allVerified && wasmRes.verified;
+        if (wasmRes.verified) verifiedCount += 1;
+      }
+      await this.loadModuleFactory(jsRes?.bytes ?? null);
 
       if (jsRes) {
         allVerified = allVerified && jsRes.verified;
         if (jsRes.verified) verifiedCount += 1;
-      }
-      if (wasmRes) {
-        allVerified = allVerified && wasmRes.verified;
-        if (wasmRes.verified) verifiedCount += 1;
       }
       allVerified = allVerified && poseLoaded.verified;
       if (poseLoaded.verified) verifiedCount += 1;
@@ -515,6 +519,7 @@ export class MediaPipeVisionProvider implements VisionProvider {
     this.poseLiteBytes = null;
     this.poseFullBytes = null;
     this.handBytes = null;
+    this.verifiedWasmBytes = null;
     this.manifest = null;
     this.moduleFactory = null;
     this.onContextLost = undefined;
@@ -580,7 +585,8 @@ export class MediaPipeVisionProvider implements VisionProvider {
       const desiredHands = desiredNumHandsForModality(this.currentModality, this.currentActiveSide);
       if (!this.handLandmarker) {
         if (!this.handBytes) {
-          await this.ensureHandBytes();
+          const handRes = await this.ensureHandBytes();
+          this._modelsVerified = this._modelsVerified && handRes.verified;
         }
         if (this.disposed) return;
         await this.initHandLandmarker(this._delegate, desiredHands);
@@ -660,13 +666,41 @@ export class MediaPipeVisionProvider implements VisionProvider {
     };
   }
 
-  private async loadModuleFactory(): Promise<void> {
+  private async loadModuleFactory(verifiedJsBytes: Uint8Array | null): Promise<void> {
     const mjsUrl = resolveAssetUrl(`${this.modelsBaseUrl}/${this.wasmStem}.mjs`);
+    if (this.verifyChecksums && verifiedJsBytes) {
+      const expectedWrapped = `function custom_dbg(...args) { console.warn(...args); }\n${new TextDecoder().decode(verifiedJsBytes)}\nexport default ModuleFactory;\n`;
+      const mjsResp = await fetch(mjsUrl);
+      if (!mjsResp.ok) {
+        throw new ModelAssetFetchError(
+          'HTTP_ERROR',
+          `${this.wasmStem}.mjs`,
+          `Failed to fetch MediaPipe ESM wrapper "${mjsUrl}" (HTTP ${mjsResp.status}).`,
+          mjsResp.status,
+        );
+      }
+      const actualWrapped = await mjsResp.text();
+      if (actualWrapped !== expectedWrapped) {
+        throw new ModelAssetFetchError(
+          'CHECKSUM_MISMATCH',
+          `${this.wasmStem}.mjs`,
+          `Integrity check failed for "${this.wasmStem}.mjs": wrapper does not match verified "${this.wasmStem}.js".`,
+        );
+      }
+    }
     const mod = (await import(/* @vite-ignore */ mjsUrl)) as { default?: unknown };
     if (typeof mod?.default !== 'function') {
       throw new Error(`MediaPipe loader "${mjsUrl}" did not export a default ModuleFactory function.`);
     }
-    this.moduleFactory = mod.default;
+    const rawFactory = mod.default as (opts?: Record<string, unknown>) => unknown;
+    // Inject verified wasmBinary directly into Emscripten's ModuleFactory so MediaPipe never
+    // performs a second unverified network fetch for the WASM binary.
+    this.moduleFactory = (opts: Record<string, unknown> = {}) => {
+      if (this.verifiedWasmBytes) {
+        return rawFactory({ ...opts, wasmBinary: this.verifiedWasmBytes.slice() });
+      }
+      return rawFactory(opts);
+    };
   }
 
   private withModuleFactory<T>(createFn: (fileset: WasmFileset) => Promise<T>): Promise<T> {
@@ -695,7 +729,9 @@ export class MediaPipeVisionProvider implements VisionProvider {
     if (!cached) {
       throw new Error(`Pose model bytes for tier "${tier}" are not cached.`);
     }
-    const surface = createOwnedGlSurface(delegate);
+    const surface = createOwnedGlSurface(delegate, () => {
+      void this.fallbackToCpuWithReason('Pose WebGL context lost; switched to CPU WASM.');
+    });
     const bufferCopy = new Uint8Array(cached);
     try {
       const landmarker = await this.withModuleFactory((fileset) =>
@@ -731,7 +767,9 @@ export class MediaPipeVisionProvider implements VisionProvider {
     if (!this.handBytes) {
       throw new Error('Hand landmarker model bytes are not cached.');
     }
-    const surface = createOwnedGlSurface(delegate);
+    const surface = createOwnedGlSurface(delegate, () => {
+      void this.fallbackToCpuWithReason('Hand WebGL context lost; switched to CPU WASM.');
+    });
     const bufferCopy = new Uint8Array(this.handBytes);
     try {
       const landmarker = await this.withModuleFactory((fileset) =>
@@ -779,7 +817,8 @@ export class MediaPipeVisionProvider implements VisionProvider {
         message: `Initializing hand landmarker (${delegate})…`,
       });
       if (!this.handBytes) {
-        await this.ensureHandBytes();
+        const handRes = await this.ensureHandBytes();
+        this._modelsVerified = this._modelsVerified && handRes.verified;
       }
       await this.initHandLandmarker(
         delegate,
@@ -825,6 +864,9 @@ export class MediaPipeVisionProvider implements VisionProvider {
         this._tier = 'full';
         return { modelId: res.entry.id, verified: res.verified };
       } catch (err) {
+        if (err instanceof ModelAssetFetchError && err.code === 'CHECKSUM_MISMATCH') {
+          throw err;
+        }
         if (!allowFullFallbackToLite) {
           throw err;
         }

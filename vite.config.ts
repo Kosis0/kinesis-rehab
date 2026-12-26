@@ -158,6 +158,25 @@ function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<string
   });
 }
 
+function isLoopbackHost(rawHost: string | undefined): boolean {
+  if (!rawHost) return false;
+  const host = rawHost.trim().toLowerCase().split(':')[0] ?? '';
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+}
+
+function isLoopbackOrigin(rawOrigin: string | undefined): boolean {
+  if (!rawOrigin) return true;
+  try {
+    const parsed = new URL(rawOrigin);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function createTtsDevProxyMiddleware(mode: string, rootDir: string) {
   return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const rawUrl = req.url?.split('?')[0] ?? '';
@@ -166,9 +185,13 @@ function createTtsDevProxyMiddleware(mode: string, rootDir: string) {
       return;
     }
 
+    if (!isLoopbackHost(req.headers.host) || !isLoopbackOrigin(req.headers.origin)) {
+      sendJson(res, 403, { error: 'ORIGIN_NOT_ALLOWED' });
+      return;
+    }
+
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
-      res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'content-type');
       res.end();
@@ -265,10 +288,11 @@ function createTtsDevProxyMiddleware(mode: string, rootDir: string) {
               speakingRate,
             },
           }),
+          signal: AbortSignal.timeout(8000),
         });
 
         if (!upstream.ok) {
-          sendJson(res, 502, { error: 'TTS_UPSTREAM_ERROR', status: upstream.status });
+          sendJson(res, 502, { error: 'TTS_UPSTREAM_ERROR' });
           return;
         }
 
@@ -281,7 +305,7 @@ function createTtsDevProxyMiddleware(mode: string, rootDir: string) {
         const mp3Buffer = Buffer.from(data.audioContent, 'base64');
         res.statusCode = 200;
         res.setHeader('Content-Type', 'audio/mpeg');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('Cache-Control', 'private, no-store');
         res.end(mp3Buffer);
       } catch {
         sendJson(res, 502, { error: 'TTS_UPSTREAM_UNREACHABLE' });
@@ -296,9 +320,6 @@ function kinesisTtsDevProxyPlugin(): Plugin {
     configureServer(server) {
       server.middlewares.use(createTtsDevProxyMiddleware(server.config.mode, server.config.root));
     },
-    configurePreviewServer(server) {
-      server.middlewares.use(createTtsDevProxyMiddleware(server.config.mode, server.config.root));
-    },
   };
 }
 
@@ -306,7 +327,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), kinesisLocalModelsPlugin(), kinesisTtsDevProxyPlugin()],
   clearScreen: false,
   server: {
-    host: true,
+    host: process.env.VITE_LAN_HOST === '1' ? true : '127.0.0.1',
     port: 1420,
     strictPort: true,
     watch: {
@@ -314,6 +335,12 @@ export default defineConfig({
     },
     fs: {
       allow: [__dirname],
+    },
+  },
+  preview: {
+    headers: {
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
     },
   },
   optimizeDeps: {
@@ -327,8 +354,18 @@ export default defineConfig({
     outDir: 'dist',
     rollupOptions: {
       output: {
-        manualChunks: {
-          'react-vendor': ['react', 'react-dom'],
+        manualChunks(id) {
+          if (
+            id.includes('/node_modules/react/') ||
+            id.includes('/node_modules/react-dom/') ||
+            id.includes('/node_modules/scheduler/')
+          ) {
+            return 'react-vendor';
+          }
+          if (id.includes('/node_modules/@supabase/')) {
+            return 'supabase-vendor';
+          }
+          return undefined;
         },
       },
     },

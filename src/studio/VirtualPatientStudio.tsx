@@ -1,13 +1,22 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { ExercisePreviewCard } from '../camera/ExercisePreviewCard';
 import type { StudioModeId } from '../camera/studioModes';
+import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { getExerciseGuide } from '../demo/exerciseGuides';
 import { findProtocol } from '../demo/protocols';
-import { MovementLab } from '../demo/MovementLab';
-import { PainSafetyLab } from '../demo/PainSafetyLab';
 import type { DemoPersona } from '../demo/poseSynth';
-import { SmoothnessProtocolsLab } from '../demo/SmoothnessProtocolsLab';
+import { useKinesisWasm } from '../demo/useKinesisWasm';
 import type { KinesisWasmModule } from '../demo/wasm';
+
+const MovementLab = lazy(() =>
+  import('../demo/MovementLab').then((m) => ({ default: m.MovementLab })),
+);
+const PainSafetyLab = lazy(() =>
+  import('../demo/PainSafetyLab').then((m) => ({ default: m.PainSafetyLab })),
+);
+const SmoothnessProtocolsLab = lazy(() =>
+  import('../demo/SmoothnessProtocolsLab').then((m) => ({ default: m.SmoothnessProtocolsLab })),
+);
 
 type SandboxTabId = 'movement' | 'pain' | 'smoothness';
 
@@ -94,8 +103,8 @@ const DEMO_CARDS: ReadonlyArray<{
 ];
 
 export interface VirtualPatientStudioProps {
-  wasm: KinesisWasmModule | null;
-  wasmError: string | null;
+  wasm?: KinesisWasmModule | null;
+  wasmError?: string | null;
   onLaunchPersona: (opts: {
     persona: DemoPersona;
     mode: StudioModeId;
@@ -105,14 +114,18 @@ export interface VirtualPatientStudioProps {
 }
 
 export function VirtualPatientStudio({
-  wasm,
-  wasmError,
+  wasm: wasmProp,
+  wasmError: wasmErrorProp,
   onLaunchPersona,
   onOpenSettings,
 }: VirtualPatientStudioProps) {
   const [expandedId, setExpandedId] = useState<DemoPersona | null>('healthy');
   const [sandboxTab, setSandboxTab] = useState<SandboxTabId>('movement');
   const [labProtocolId, setLabProtocolId] = useState('ortho_shoulder_abduction');
+  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const lazyWasm = useKinesisWasm(sandboxOpen && wasmProp === undefined);
+  const wasm = wasmProp ?? lazyWasm.wasm;
+  const wasmError = wasmErrorProp ?? lazyWasm.error;
 
   return (
     <div className="space-y-6">
@@ -149,14 +162,14 @@ export function VirtualPatientStudio({
         )}
       </div>
 
-      {/* Self-contained Demo Cards with inline expand & instant Watch Demo CTA */}
+      {/* Self-contained Swiss Demo Cards with inline expand & instant Watch Demo CTA */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
         {DEMO_CARDS.map((card) => {
           const isOpen = expandedId === card.id;
           return (
             <article
               key={card.id}
-              className={`routine-card-soft flex flex-col justify-between gap-4 rounded-[24px] p-5 transition ${
+              className={`surface-card card-interactive flex flex-col justify-between gap-4 rounded-[20px] p-4 sm:p-5 transition ${
                 isOpen ? 'border-[var(--accent)]' : ''
               }`}
             >
@@ -167,9 +180,9 @@ export function VirtualPatientStudio({
                   onClick={() => setExpandedId(isOpen ? null : card.id)}
                   className="w-full text-left"
                 >
-                  <div className="text-[11px] font-bold tracking-[0.06em] text-[var(--accent-ink)] uppercase">
+                  <span className="inline-flex rounded-[7px] bg-[var(--accent-soft)] px-2 py-1 font-mono text-[10px] font-bold tracking-[0.06em] text-[var(--accent-ink)] uppercase">
                     {card.bodyArea}
-                  </div>
+                  </span>
                   <div className="mt-1.5 flex items-start justify-between gap-2">
                     <h2 className="text-base font-extrabold tracking-[-0.02em] text-[var(--ink-primary)]">
                       {card.title}
@@ -254,7 +267,7 @@ export function VirtualPatientStudio({
                     protocolId: card.protocolId,
                   })
                 }
-                className="btn-tactile inline-flex min-h-12 w-full items-center justify-center rounded-full bg-[var(--accent)] px-5 text-xs font-bold text-white hover:bg-[var(--accent-hover)]"
+                className="btn-tactile btn-primary-swiss inline-flex min-h-11 w-full items-center justify-center rounded-[12px] px-5 text-xs font-bold"
               >
                 Watch Demo →
               </button>
@@ -264,47 +277,33 @@ export function VirtualPatientStudio({
       </div>
 
       {/* Collapsible Developer & Clinician Biomechanics Sandbox */}
-      <details className="surface-card rounded-[24px] p-5">
+      <details
+        className="surface-card rounded-[20px] p-4 sm:p-5"
+        onToggle={(e) => setSandboxOpen(e.currentTarget.open)}
+      >
         <summary className="cursor-pointer list-none">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <div className="text-sm font-bold text-[var(--ink-primary)]">
+              <div className="text-sm font-extrabold text-[var(--ink-primary)]">
                 Developer &amp; Biomechanics Sandbox
               </div>
               <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
                 Advanced live testing tools for developers and clinicians
               </p>
             </div>
-            <span className="text-xs font-semibold text-[var(--accent-ink)]">Show / Hide</span>
+            <span className="text-xs font-bold text-[var(--accent-ink)]">Show / Hide</span>
           </div>
         </summary>
 
         <div className="mt-4 space-y-4 border-t border-[var(--border-hairline)] pt-4">
-          <div
-            role="tablist"
-            aria-label="KINESIS Engine Labs"
-            className="flex flex-wrap gap-1.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)] p-1"
-          >
-            {SANDBOX_TABS.map((t) => {
-              const active = sandboxTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  role="tab"
-                  type="button"
-                  aria-selected={active}
-                  onClick={() => setSandboxTab(t.id)}
-                  className={`btn-tactile min-h-10 rounded-xl px-4 text-xs font-bold ${
-                    active
-                      ? 'bg-[var(--surface-card)] text-[var(--accent-ink)] shadow-xs'
-                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
+          <SegmentedControl<SandboxTabId>
+            mode="tablist"
+            ariaLabel="KINESIS Engine Labs"
+            value={sandboxTab}
+            onChange={setSandboxTab}
+            options={SANDBOX_TABS.map((t) => ({ value: t.id, label: t.label }))}
+            className="w-full overflow-x-auto sm:w-auto sm:inline-flex"
+          />
 
           <div className="rounded-2xl border border-[var(--border-hairline)] bg-[#0b0f12] p-4 text-stone-100 sm:p-5">
             {wasmError ? (
@@ -315,22 +314,32 @@ export function VirtualPatientStudio({
               <div className="rounded-xl border border-[#233138] bg-[#10171a] p-10 text-center text-sm text-stone-300">
                 Loading compiled Rust/WASM engine…
               </div>
-            ) : sandboxTab === 'movement' ? (
-              <MovementLab
-                wasm={wasm}
-                selectedProtocolId={labProtocolId}
-                onSelectProtocolId={setLabProtocolId}
-              />
-            ) : sandboxTab === 'pain' ? (
-              <PainSafetyLab wasm={wasm} />
             ) : (
-              <SmoothnessProtocolsLab
-                wasm={wasm}
-                onOpenInLab={(pid) => {
-                  setLabProtocolId(pid);
-                  setSandboxTab('movement');
-                }}
-              />
+              <Suspense
+                fallback={
+                  <div className="rounded-xl border border-[#233138] bg-[#10171a] p-10 text-center text-sm text-stone-300">
+                    Loading sandbox lab…
+                  </div>
+                }
+              >
+                {sandboxTab === 'movement' ? (
+                  <MovementLab
+                    wasm={wasm}
+                    selectedProtocolId={labProtocolId}
+                    onSelectProtocolId={setLabProtocolId}
+                  />
+                ) : sandboxTab === 'pain' ? (
+                  <PainSafetyLab wasm={wasm} />
+                ) : (
+                  <SmoothnessProtocolsLab
+                    wasm={wasm}
+                    onOpenInLab={(pid) => {
+                      setLabProtocolId(pid);
+                      setSandboxTab('movement');
+                    }}
+                  />
+                )}
+              </Suspense>
             )}
           </div>
         </div>

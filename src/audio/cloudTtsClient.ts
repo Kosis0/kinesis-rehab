@@ -60,6 +60,7 @@ const IDB_STORE = 'audio';
 const IDB_VERSION = 1;
 
 const MAX_MEMORY_ENTRIES = 128;
+const MAX_IDB_ENTRIES = 150;
 const MAX_TEXT_LENGTH = 400;
 const MIN_SPEAKING_RATE = 0.5;
 const MAX_SPEAKING_RATE = 2.0;
@@ -69,6 +70,7 @@ const SPEAK_FETCH_TIMEOUT_MS = 4500;
 const PREWARM_FETCH_TIMEOUT_MS = 8000;
 const PREWARM_CONCURRENCY = 2;
 const UNCONFIGURED_BACKOFF_MS = 5 * 60 * 1000;
+const AUTH_ERROR_BACKOFF_MS = 60 * 1000;
 
 const VALID_ENGINE_MODES = new Set<VoiceEngineMode>(['cloud_neural', 'local_os', 'chimes_only']);
 const VALID_VOICE_IDS = new Set<NeuralVoiceId>(NEURAL_VOICE_PRESETS.map((p) => p.id));
@@ -76,6 +78,7 @@ const VALID_VOICE_IDS = new Set<NeuralVoiceId>(NEURAL_VOICE_PRESETS.map((p) => p
 interface ViteEnvRecord {
   VITE_TTS_ENDPOINT?: string;
   VITE_SUPABASE_URL?: string;
+  VITE_SUPABASE_PUBLISHABLE_KEY?: string;
   VITE_SUPABASE_ANON_KEY?: string;
 }
 
@@ -186,9 +189,37 @@ function getDefaultSettings(): CloudTtsSettings {
   };
 }
 
+function isAllowedEndpointUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed === '/api/tts') return true;
+  if (trimmed.startsWith('/')) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  const env = getViteEnv();
+  const candidates = [env.VITE_TTS_ENDPOINT?.trim(), env.VITE_SUPABASE_URL?.trim()].filter(
+    (c): c is string => Boolean(c),
+  );
+  for (const candidate of candidates) {
+    try {
+      if (new URL(candidate).origin === parsed.origin) return true;
+    } catch {
+      // Ignore malformed env url
+    }
+  }
+  // Allow explicit non-Supabase test endpoints only if configured programmatically via configure()
+  return false;
+}
+
 function normalizeSettings(
   base: CloudTtsSettings,
   patch?: Partial<CloudTtsSettings> | null,
+  enforceOriginAllowlist = false,
 ): CloudTtsSettings {
   if (!patch || typeof patch !== 'object') {
     return { ...base };
@@ -210,9 +241,11 @@ function normalizeSettings(
       ? clamp(patch.speakingRate, MIN_SPEAKING_RATE, MAX_SPEAKING_RATE)
       : base.speakingRate;
 
+  const rawEndpoint =
+    typeof patch.endpointUrl === 'string' ? patch.endpointUrl.trim() : '';
   const endpointUrl =
-    typeof patch.endpointUrl === 'string' && patch.endpointUrl.trim().length > 0
-      ? patch.endpointUrl.trim()
+    rawEndpoint.length > 0 && (!enforceOriginAllowlist || isAllowedEndpointUrl(rawEndpoint))
+      ? rawEndpoint
       : base.endpointUrl;
 
   return { engineMode, voiceId, speakingRate, endpointUrl };
@@ -228,7 +261,7 @@ export function loadCloudTtsSettings(): CloudTtsSettings {
     if (!raw) return defaults;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return defaults;
-    return normalizeSettings(defaults, parsed as Partial<CloudTtsSettings>);
+    return normalizeSettings(defaults, parsed as Partial<CloudTtsSettings>, true);
   } catch {
     return defaults;
   }
@@ -252,27 +285,57 @@ function buildCacheKey(voiceId: NeuralVoiceId, speakingRate: number, text: strin
 
 function shouldAttachSupabaseAuth(endpointUrl: string): boolean {
   const env = getViteEnv();
-  if (!env.VITE_SUPABASE_ANON_KEY?.trim()) return false;
   const supaUrl = env.VITE_SUPABASE_URL?.trim();
-  if (supaUrl && endpointUrl.startsWith(supaUrl.replace(/\/+$/, ''))) {
-    return true;
+  if (!supaUrl) return false;
+  try {
+    return new URL(endpointUrl, 'http://localhost').origin === new URL(supaUrl).origin;
+  } catch {
+    return false;
   }
-  return endpointUrl.includes('/functions/v1/');
 }
 
-function buildRequestHeaders(endpointUrl: string): Record<string, string> {
+async function resolveSupabaseAccessToken(): Promise<string | null> {
+  try {
+    const mod = await import('../backend/supabaseClient');
+    const sb = mod.getSupabaseClient();
+    if (!sb) return null;
+    const { data } = await sb.auth.getSession();
+    return data.session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function buildRequestHeaders(
+  endpointUrl: string,
+  getAccessToken?: () => Promise<string | null>,
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'audio/mpeg',
   };
   if (shouldAttachSupabaseAuth(endpointUrl)) {
-    const anonKey = getViteEnv().VITE_SUPABASE_ANON_KEY?.trim();
-    if (anonKey) {
-      headers.Authorization = `Bearer ${anonKey}`;
-      headers.apikey = anonKey;
+    const env = getViteEnv();
+    const apiKey = (
+      env.VITE_SUPABASE_PUBLISHABLE_KEY ??
+      env.VITE_SUPABASE_ANON_KEY ??
+      ''
+    ).trim();
+    if (apiKey) {
+      headers.apikey = apiKey;
+    }
+    const token = getAccessToken
+      ? await getAccessToken()
+      : await resolveSupabaseAccessToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
     }
   }
   return headers;
+}
+
+export interface CloudTtsClientOptions {
+  getAccessToken?: () => Promise<string | null>;
 }
 
 /**
@@ -283,9 +346,13 @@ function buildRequestHeaders(endpointUrl: string): Record<string, string> {
 export class CloudTtsClient {
   private settings: CloudTtsSettings;
   private readonly memoryCache = new Map<string, ArrayBuffer>();
-  private readonly inFlightFetches = new Map<string, Promise<ArrayBuffer | null>>();
+  private readonly inFlightFetches = new Map<
+    string,
+    { promise: Promise<ArrayBuffer | null>; controller: AbortController; refs: number }
+  >();
   private readonly prewarmControllers = new Set<AbortController>();
   private readonly unconfiguredBackoffUntil = new Map<string, number>();
+  private readonly getAccessToken?: () => Promise<string | null>;
   private prewarmProbePromise: Promise<boolean> | null = null;
   private lastProviderStatus: CloudTtsProviderStatus = 'idle';
 
@@ -298,8 +365,9 @@ export class CloudTtsClient {
   private idbInstance: IDBDatabase | null = null;
   private disposed = false;
 
-  constructor(initialSettings?: Partial<CloudTtsSettings>) {
+  constructor(initialSettings?: Partial<CloudTtsSettings>, options?: CloudTtsClientOptions) {
     this.settings = normalizeSettings(loadCloudTtsSettings(), initialSettings);
+    this.getAccessToken = options?.getAccessToken;
   }
 
   getSettings(): CloudTtsSettings {
@@ -327,6 +395,18 @@ export class CloudTtsClient {
       memoryEntries: this.memoryCache.size,
       lastProviderStatus: this.lastProviderStatus,
     };
+  }
+
+  /**
+   * Returns true only when `text` is already warm in the synchronous in-memory LRU cache
+   * (zero network latency). Used to keep `safety_pause` cues instant.
+   */
+  hasMemoryCached(text: string): boolean {
+    if (this.disposed || this.settings.engineMode !== 'cloud_neural') return false;
+    const trimmed = text.trim();
+    if (trimmed.length === 0 || trimmed.length > MAX_TEXT_LENGTH) return false;
+    const key = buildCacheKey(this.settings.voiceId, this.settings.speakingRate, trimmed);
+    return this.memoryCache.has(key);
   }
 
   /**
@@ -646,28 +726,51 @@ export class CloudTtsClient {
       return null;
     }
 
-    // Reuse an identical in-flight fetch if one exists (e.g., prewarm + speak race)
-    const existing = this.inFlightFetches.get(key);
-    if (existing) {
-      return this.raceWithAbort(existing, signal);
+    // Reuse an identical in-flight fetch with ref-counted abort so cancelling one caller
+    // does not abort another caller waiting for the same phrase.
+    let entry = this.inFlightFetches.get(key);
+    if (!entry) {
+      const sharedController = new AbortController();
+      const promise = this.fetchAudioFromEndpoint(
+        key,
+        text,
+        voiceId,
+        speakingRate,
+        endpointUrl,
+        sharedController.signal,
+        timeoutMs,
+      );
+      entry = { promise, controller: sharedController, refs: 0 };
+      this.inFlightFetches.set(key, entry);
+      const created = entry;
+      void promise.finally(() => {
+        if (this.inFlightFetches.get(key) === created) {
+          this.inFlightFetches.delete(key);
+        }
+      });
     }
 
-    const fetchPromise = this.fetchAudioFromEndpoint(
-      key,
-      text,
-      voiceId,
-      speakingRate,
-      endpointUrl,
-      signal,
-      timeoutMs,
-    );
-    this.inFlightFetches.set(key, fetchPromise);
-    try {
-      return await this.raceWithAbort(fetchPromise, signal);
-    } finally {
-      if (this.inFlightFetches.get(key) === fetchPromise) {
-        this.inFlightFetches.delete(key);
+    const activeEntry = entry;
+    activeEntry.refs += 1;
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      activeEntry.refs -= 1;
+      if (activeEntry.refs <= 0) {
+        activeEntry.controller.abort();
+        if (this.inFlightFetches.get(key) === activeEntry) {
+          this.inFlightFetches.delete(key);
+        }
       }
+    };
+    const onCallerAbort = (): void => release();
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+    try {
+      return await this.raceWithAbort(activeEntry.promise, signal);
+    } finally {
+      signal.removeEventListener('abort', onCallerAbort);
+      release();
     }
   }
 
@@ -728,9 +831,18 @@ export class CloudTtsClient {
     }, timeoutMs);
 
     try {
+      const headers: Record<string, string> = shouldAttachSupabaseAuth(endpointUrl)
+        ? await buildRequestHeaders(endpointUrl, this.getAccessToken)
+        : {
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          };
+      if (reqController.signal.aborted) {
+        return null;
+      }
       const response = await fetch(endpointUrl, {
         method: 'POST',
-        headers: buildRequestHeaders(endpointUrl),
+        headers,
         body: JSON.stringify({
           text,
           voice: voiceId,
@@ -742,6 +854,21 @@ export class CloudTtsClient {
       if (!response.ok) {
         if (response.status === 503) {
           this.unconfiguredBackoffUntil.set(endpointUrl, Date.now() + UNCONFIGURED_BACKOFF_MS);
+        } else if (
+          response.status === 401 ||
+          response.status === 403 ||
+          response.status === 404 ||
+          response.status === 429
+        ) {
+          const retryAfterRaw = response.headers?.get?.('retry-after');
+          const retryAfterS = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : NaN;
+          const waitMs =
+            Number.isFinite(retryAfterS) && retryAfterS > 0
+              ? Math.min(UNCONFIGURED_BACKOFF_MS, retryAfterS * 1000)
+              : response.status === 404
+                ? UNCONFIGURED_BACKOFF_MS
+                : AUTH_ERROR_BACKOFF_MS;
+          this.unconfiguredBackoffUntil.set(endpointUrl, Date.now() + waitMs);
         }
         this.lastProviderStatus = 'fallback_local';
         return null;
@@ -892,6 +1019,7 @@ export class CloudTtsClient {
     };
 
     this.stopActivePlayback = stopPlayback;
+    started = true;
 
     try {
       const playResult = audio.play();
@@ -899,16 +1027,17 @@ export class CloudTtsClient {
         await playResult;
       }
     } catch {
+      started = false;
       stopPlayback();
       return false;
     }
 
     if (this.disposed || mySeq !== this.playSeq || signal.aborted || cancelled) {
+      started = false;
       stopPlayback();
       return false;
     }
 
-    started = true;
     return true;
   }
 
@@ -1066,6 +1195,13 @@ export class CloudTtsClient {
           } else if (ArrayBuffer.isView(result)) {
             const view = new Uint8Array(result.buffer, result.byteOffset, result.byteLength);
             resolve(view.slice().buffer);
+          } else if (
+            result &&
+            typeof result === 'object' &&
+            'buffer' in result &&
+            (result as { buffer?: unknown }).buffer instanceof ArrayBuffer
+          ) {
+            resolve((result as { buffer: ArrayBuffer }).buffer);
           } else {
             resolve(null);
           }
@@ -1085,8 +1221,32 @@ export class CloudTtsClient {
       try {
         const tx = db.transaction(IDB_STORE, 'readwrite');
         const store = tx.objectStore(IDB_STORE);
-        const req = store.put(buffer, key);
-        req.onsuccess = () => resolve();
+        const req = store.put({ buffer, lastUsedAt: Date.now() }, key);
+        req.onsuccess = () => {
+          if (typeof store.getAllKeys === 'function' && typeof store.delete === 'function') {
+            try {
+              const keysReq = store.getAllKeys();
+              keysReq.onsuccess = () => {
+                const keys = Array.isArray(keysReq.result) ? keysReq.result : [];
+                if (keys.length > MAX_IDB_ENTRIES) {
+                  const overflow = keys.length - MAX_IDB_ENTRIES;
+                  for (let i = 0; i < overflow; i += 1) {
+                    const k = keys[i];
+                    if (k !== undefined && k !== key) {
+                      store.delete(k);
+                    }
+                  }
+                }
+                resolve();
+              };
+              keysReq.onerror = () => resolve();
+              return;
+            } catch {
+              // Ignore pruning failure
+            }
+          }
+          resolve();
+        };
         req.onerror = () => resolve();
       } catch {
         resolve();

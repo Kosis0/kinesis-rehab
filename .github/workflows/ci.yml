@@ -5,11 +5,16 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: windows-latest
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || 'https://placeholder.supabase.co' }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_ci_placeholder' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -25,12 +30,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install wasm-pack
+      - name: Install wasm-pack (SHA-256 verified)
         shell: pwsh
         run: |
           $url = "https://github.com/rustwasm/wasm-pack/releases/download/v0.13.1/wasm-pack-v0.13.1-x86_64-pc-windows-msvc.tar.gz"
-          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\wasm-pack.tar.gz" -UseBasicParsing
-          tar -xzf "$env:TEMP\wasm-pack.tar.gz" -C "$env:TEMP"
+          $expected = "4fd5375c2f85bae92c3e8fb14ad0d27b8fb92e85f4397064d9e66a94a79d6fae"
+          $archive = "$env:TEMP\wasm-pack.tar.gz"
+          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "wasm-pack checksum mismatch: expected $expected, got $actual"
+          }
+          tar -xzf $archive -C "$env:TEMP"
           Copy-Item "$env:TEMP\wasm-pack-v0.13.1-x86_64-pc-windows-msvc\wasm-pack.exe" "$env:USERPROFILE\.cargo\bin\wasm-pack.exe"
 
       - name: Install npm dependencies
@@ -38,6 +49,11 @@ jobs:
 
       - name: Validate starter protocols
         run: npm run validate:protocols
+
+      - name: Fetch and verify pinned local models
+        run: |
+          npm run models:fetch
+          npm run models:check
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -47,6 +63,9 @@ jobs:
 
       - name: Run Rust workspace tests
         run: cargo test --workspace
+
+      - name: Verify generated TypeScript IPC bindings are up to date
+        run: git diff --exit-code src/bindings.ts
 
       - name: Build WASM targets
         run: |
@@ -59,7 +78,7 @@ jobs:
           npm run test
           npm run build
 
-      - name: Run Playwright E2E, zero-network & axe-core AAA suite
+      - name: Run Playwright E2E, allowed-origin egress & axe-core AAA suite
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "0"
         run: |

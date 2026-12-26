@@ -240,11 +240,16 @@ export function computeLowerBodyMetrics(
     return clamp(Math.atan2(medialOffset, legLen) * RAD_TO_DEG, -45, 45);
   };
 
-  // In MediaPipe world coordinates, left hip is +x and right hip is -x.
+  // Gate frontal-plane knee valgus on horizontal hip separation so sagittal views do not emit bogus collapse.
+  const frontalViewVisible = Math.abs(lHip.x - rHip.x) > 0.12;
   const medialSignLeft = lHip.x >= rHip.x ? -1 : 1;
   const medialSignRight = -medialSignLeft;
-  const leftValgusDeg = computeValgusDeg(lHip, lKnee, lAnkle, medialSignLeft);
-  const rightValgusDeg = computeValgusDeg(rHip, rKnee, rAnkle, medialSignRight);
+  const leftValgusDeg = frontalViewVisible
+    ? computeValgusDeg(lHip, lKnee, lAnkle, medialSignLeft)
+    : 0;
+  const rightValgusDeg = frontalViewVisible
+    ? computeValgusDeg(rHip, rKnee, rAnkle, medialSignRight)
+    : 0;
 
   const hipDx = Math.max(Math.abs(lHip.x - rHip.x), 0.05);
   const hipLevelDeg = Math.atan2(lHip.y - rHip.y, hipDx) * RAD_TO_DEG;
@@ -681,6 +686,9 @@ export class VisionWorkerPipeline {
     }
 
     try {
+      if (req.droppedSinceLast && req.droppedSinceLast > 0) {
+        this.droppedFrames += Math.floor(req.droppedSinceLast);
+      }
       const tStart = this.nowMs();
       const tsMs = Number.isFinite(req.tsMs) ? req.tsMs : tStart;
       const meanLuma =
@@ -725,6 +733,7 @@ export class VisionWorkerPipeline {
         meanLuma,
         0,
         tStart,
+        req.poseConfidence,
       );
       this.emit({ type: 'result', output });
     } catch (err) {
@@ -740,6 +749,7 @@ export class VisionWorkerPipeline {
     meanLuma: number,
     inferenceMs: number,
     tStart: number,
+    poseConfidenceOverride?: number,
   ): VisionFrameOutput {
     const tWasmStart = this.nowMs();
 
@@ -751,7 +761,10 @@ export class VisionWorkerPipeline {
 
     // 1. Pose
     if (freshPose !== null) {
-      const confidence = computePoseConfidence(freshPose.world_landmarks);
+      const confidence =
+        poseConfidenceOverride !== undefined && Number.isFinite(poseConfidenceOverride)
+          ? clamp(poseConfidenceOverride, 0, 1)
+          : computePoseConfidence(freshPose.world_landmarks);
       const usePoseFast =
         typeof session.process_pose_fast === 'function' &&
         freshPose.world_landmarks.length === 33 &&

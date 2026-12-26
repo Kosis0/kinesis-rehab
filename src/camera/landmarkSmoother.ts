@@ -211,12 +211,12 @@ export class LandmarkSmoother {
 
   constructor(config?: Partial<LandmarkSmootherConfig>) {
     this.cfg = { ...DEFAULT_CONFIG, ...config };
-    // Preserve hand smoothing feel independently of tuned pose defaults.
     this.handCfg = config
       ? {
-          ...this.cfg,
-          minCutoff: this.cfg.minCutoff * 1.25,
-          beta: this.cfg.beta * 1.35,
+          ...HAND_CONFIG,
+          ...config,
+          minCutoff: config.minCutoff !== undefined ? config.minCutoff * 1.25 : HAND_CONFIG.minCutoff,
+          beta: config.beta !== undefined ? config.beta * 1.35 : HAND_CONFIG.beta,
         }
       : { ...HAND_CONFIG };
   }

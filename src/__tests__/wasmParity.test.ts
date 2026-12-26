@@ -121,4 +121,43 @@ describe('kinesis-core WASM parity', () => {
 
     session.free();
   });
+
+  it('guards huge timestamp jumps in compute_ldlj_wasm without OOM and checks lower-body readiness', () => {
+    const huge = new Float64Array([0, 33, 66, 100, 1e10]);
+    const vel = new Float64Array([0, 10, 20, 10, 0]);
+    expect(compute_ldlj_wasm(huge, vel)).toBeUndefined();
+
+    const kneeProto = readFileSync(
+      resolve(process.cwd(), 'protocols/ortho_seated_knee_extension.json'),
+      'utf8',
+    );
+    const session = new KinesisSessionWasm(kneeProto);
+    const world = new Float64Array(33 * 4);
+    const img = new Float64Array(33 * 2);
+    for (let i = 0; i < 33; i++) {
+      world[i * 4 + 3] = 0.99;
+      img[i * 2] = 0.5;
+      img[i * 2 + 1] = 0.5;
+    }
+    // Shoulders side-on (valid sagittal)
+    world[11 * 4 + 2] = 0.19;
+    world[12 * 4 + 2] = -0.19;
+    // Push ankle off-screen to prove lower-body readiness now actually checks ankles!
+    img[27 * 2 + 1] = 0.98;
+    const readiness = session.evaluate_camera_readiness_fast(0, world, img, 128) as {
+      framing_ok: boolean;
+      plane_ok: boolean;
+    };
+    expect(readiness.plane_ok).toBe(true);
+    expect(readiness.framing_ok).toBe(false);
+
+    // process_pose_fast sanitizes NaN confidence
+    const poseFast = session.process_pose_fast(33, world, img, Number.NaN) as {
+      telemetry: { confidence: number };
+    };
+    expect(Number.isFinite(poseFast.telemetry.confidence)).toBe(true);
+    expect(poseFast.telemetry.confidence).toBe(0);
+
+    session.free();
+  });
 });

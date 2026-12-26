@@ -22,6 +22,7 @@ export interface RepCompletedParams {
   setIndex: number;
   totalSets: number;
   eccentricCollapse?: boolean;
+  isFinalExercise?: boolean;
 }
 
 export interface WorkoutVoiceCoachOptions {
@@ -257,7 +258,14 @@ export class WorkoutVoiceCoach {
   }
 
   onRepCompleted(params: RepCompletedParams): boolean {
-    const { repInSet, repsPerSet, setIndex, totalSets, eccentricCollapse = false } = params;
+    const {
+      repInSet,
+      repsPerSet,
+      setIndex,
+      totalSets,
+      eccentricCollapse = false,
+      isFinalExercise = true,
+    } = params;
     if (eccentricCollapse) {
       this.eccentricCollapsePending = true;
     }
@@ -265,10 +273,18 @@ export class WorkoutVoiceCoach {
 
     if (!this.canSpeakNormal()) return false;
 
-    // End of set (skip set-complete phrase if caller will immediately speak workout complete).
+    // End of set (avoid announcing "Workout complete" mid-routine before the final exercise).
     if (repInSet >= repsPerSet) {
       if (setIndex >= totalSets) {
-        return this.speakWorkoutComplete();
+        if (isFinalExercise) {
+          return this.speakWorkoutComplete();
+        }
+        this.emit({
+          code: `exercise_complete_${setIndex}`,
+          text: 'Exercise complete — nice steady work.',
+          priority: 'info',
+        });
+        return true;
       }
       this.emit({
         code: `set_complete_${setIndex}`,

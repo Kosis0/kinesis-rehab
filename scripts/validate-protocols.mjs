@@ -45,8 +45,19 @@ async function main() {
     }
     seenIds.add(data.id);
 
+    if (data.id !== file.replace(/\.json$/, '')) {
+      console.error(`[ID MISMATCH] ${file}: id "${data.id}" does not match filename.`);
+      failed++;
+      continue;
+    }
+
     // Additional clinical FSM sanity checks beyond JSON Schema
-    if (data.modality === 'full_body' || data.modality === 'balance') {
+    if (data.modality === 'full_body' || data.modality === 'balance' || data.modality === 'posture') {
+      if (!data.primary_joint) {
+        console.error(`[JOINT ERROR] ${file}: primary_joint is required for ${data.modality}.`);
+        failed++;
+        continue;
+      }
       if (!(data.fsm.entry_deg > data.fsm.rest_max_deg)) {
         console.error(`[FSM ERROR] ${file}: entry_deg must be > rest_max_deg.`);
         failed++;
@@ -54,6 +65,11 @@ async function main() {
       }
       if (!(data.fsm.target_deg > data.fsm.entry_deg)) {
         console.error(`[FSM ERROR] ${file}: target_deg must be > entry_deg.`);
+        failed++;
+        continue;
+      }
+      if (!(data.fsm.exit_deg < data.fsm.target_deg)) {
+        console.error(`[FSM ERROR] ${file}: exit_deg must be < target_deg.`);
         failed++;
         continue;
       }

@@ -26,6 +26,7 @@ export function getSupabaseClient(): SupabaseClient | null {
   }
   cachedClient = createClient(cfg.url, cfg.key, {
     auth: {
+      flowType: 'pkce',
       persistSession: true,
       autoRefreshToken: true,
       detectSessionInUrl: true,
@@ -54,7 +55,7 @@ export function mapAuthErrorMessage(err: unknown): string {
     return 'Please confirm your email first using the link or code we sent you.';
   }
   if (lower.includes('user already registered') || lower.includes('already been registered')) {
-    return 'An account with this email already exists. Try signing in instead.';
+    return 'Unable to create an account with those details. If you already have an account, try signing in or resetting your password.';
   }
   if (lower.includes('password should be at least') || lower.includes('weak password')) {
     return 'Please choose a stronger password with at least 8 characters.';

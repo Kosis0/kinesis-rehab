@@ -56,8 +56,8 @@ impl PatientVault {
     ) -> Result<Self, VaultError> {
         let path = path.into();
         let lock_file = acquire_lock(&path)?;
-        let dek = keystore.get_or_create_dek(key_account)?;
-        let keys = derive_vault_keys(&dek);
+        let mut dek = keystore.get_or_create_dek(key_account)?;
+        let mut keys = derive_vault_keys(&dek);
         let mut conn = Connection::open_in_memory()?;
         let existed = path.exists();
         let mut opened_version = VERSION_V2;
@@ -65,7 +65,27 @@ impl PatientVault {
 
         if existed {
             let sealed = fs::read(&path)?;
-            let opened = open_any(&dek, &keys.envelope_key, &sealed)?;
+            let opened = match open_any(&dek, &keys.envelope_key, &sealed) {
+                Ok(ok) => ok,
+                Err(VaultError::AuthenticationFailed) => {
+                    // Crash recovery for interrupted `rotate_dek()`: if disk already moved to
+                    // `staging_account` (`{key_account}.rotating`) before keyring swap finished,
+                    // verify and promote the rotating DEK atomically.
+                    let staging_account = format!("{key_account}.rotating");
+                    if let Ok(Some(rot_dek)) = keystore.get_dek(&staging_account) {
+                        let rot_keys = derive_vault_keys(&rot_dek);
+                        let ok = open_any(&rot_dek, &rot_keys.envelope_key, &sealed)?;
+                        keystore.set_dek(key_account, &rot_dek)?;
+                        let _ = keystore.delete_dek(&staging_account);
+                        dek = rot_dek;
+                        keys = rot_keys;
+                        ok
+                    } else {
+                        return Err(VaultError::AuthenticationFailed);
+                    }
+                }
+                Err(e) => return Err(e),
+            };
             opened_version = opened.version;
             opened_epoch = opened.epoch_seq;
             let len = opened.plaintext.len();
@@ -88,6 +108,9 @@ impl PatientVault {
             epoch_seq: stored_epoch,
             argon2_cfg,
         };
+        if existed {
+            vault.verify_audit_chain()?;
+        }
         if !existed || migrated || opened_version < VERSION_V2 {
             vault.persist()?;
         }
@@ -1011,13 +1034,22 @@ impl PatientVault {
         let fingerprint = compute_key_fingerprint(pk_trimmed)?;
 
         let tx = self.conn.transaction()?;
+        let existing_revoked: Option<Option<String>> = tx
+            .query_row(
+                "SELECT revoked_at FROM trusted_clinicians WHERE public_key_b64 = ?1",
+                params![pk_trimmed],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if matches!(existing_revoked, Some(Some(_))) {
+            return Err(VaultError::ClinicianKeyRevoked);
+        }
         tx.execute(
             "INSERT INTO trusted_clinicians (public_key_b64, label, added_at, revoked_at)
              VALUES (?1, ?2, ?3, NULL)
              ON CONFLICT(public_key_b64) DO UPDATE SET
                label = excluded.label,
-               added_at = excluded.added_at,
-               revoked_at = NULL",
+               added_at = excluded.added_at",
             params![pk_trimmed, label.trim(), now_iso],
         )?;
         append_audit(
@@ -1509,7 +1541,8 @@ impl PatientVault {
         })
     }
 
-    /// Irreversibly shreds the sealed vault file, rolling backup, temp file, lock file, and DEK.
+    /// Irreversibly destroys the DEK(s) FIRST (the sole reliable erasure mechanism on
+    /// SSD/CoW/journaling filesystems), then shreds the sealed vault, backup, temp, and lock files.
     pub fn cryptographic_shred(
         self,
         keystore: &dyn KeyStore,
@@ -1522,6 +1555,10 @@ impl PatientVault {
         drop(self.conn);
         drop(self.dek);
         drop(self.keys);
+        // Delete primary and any staged rotating DEK BEFORE touching disk files so an I/O
+        // failure on file unlink can never leave the vault decryptable.
+        keystore.delete_dek(key_account)?;
+        let _ = keystore.delete_dek(&format!("{key_account}.rotating"));
         // Release OS file lock BEFORE deleting the lock file (required on Windows).
         drop(self._lock_file);
         shred_file(&path)?;
@@ -1530,7 +1567,6 @@ impl PatientVault {
         if lock_path.exists() {
             let _ = fs::remove_file(&lock_path);
         }
-        keystore.delete_dek(key_account)?;
         Ok(())
     }
 }
@@ -1625,9 +1661,13 @@ fn verify_audit_chain_with_key(conn: &Connection, audit_key: &[u8; 32]) -> Resul
 
     let mut expected_prev = GENESIS_HASH.to_string();
     let mut count = 0u64;
+    let mut saw_v2 = false;
     for row in rows {
         let (id, ts, action, profile_id, details, prev_hash, entry_hash, chain_ver) = row?;
         if prev_hash != expected_prev {
+            return Err(VaultError::AuditChainBroken { id });
+        }
+        if saw_v2 && chain_ver < 2 {
             return Err(VaultError::AuditChainBroken { id });
         }
         let valid = match chain_ver {
@@ -1641,16 +1681,19 @@ fn verify_audit_chain_with_key(conn: &Connection, audit_key: &[u8; 32]) -> Resul
                 );
                 entry_hash == recomputed
             }
-            2 => verify_audit_hmac_v2(
-                audit_key,
-                id,
-                &prev_hash,
-                &ts,
-                &action,
-                profile_id.as_deref(),
-                &details,
-                &entry_hash,
-            ),
+            2 => {
+                saw_v2 = true;
+                verify_audit_hmac_v2(
+                    audit_key,
+                    id,
+                    &prev_hash,
+                    &ts,
+                    &action,
+                    profile_id.as_deref(),
+                    &details,
+                    &entry_hash,
+                )
+            }
             _ => false,
         };
         if !valid {
@@ -1660,14 +1703,13 @@ fn verify_audit_chain_with_key(conn: &Connection, audit_key: &[u8; 32]) -> Resul
         count = count.saturating_add(1);
     }
 
-    let meta_count: Option<u64> = conn
+    let meta_count_raw: Option<String> = conn
         .query_row(
             "SELECT value FROM vault_meta WHERE key = 'audit_count'",
             [],
-            |r| r.get::<_, String>(0),
+            |r| r.get(0),
         )
-        .optional()?
-        .and_then(|s| s.parse().ok());
+        .optional()?;
     let meta_tip: Option<String> = conn
         .query_row(
             "SELECT value FROM vault_meta WHERE key = 'audit_tip_hash'",
@@ -1675,13 +1717,21 @@ fn verify_audit_chain_with_key(conn: &Connection, audit_key: &[u8; 32]) -> Resul
             |r| r.get(0),
         )
         .optional()?;
-    if let Some(mc) = meta_count {
+    if count > 0 {
+        let mc = meta_count_raw
+            .as_deref()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or(VaultError::AuditTruncated)?;
         if mc != count {
             return Err(VaultError::AuditTruncated);
         }
-    }
-    if let Some(mt) = meta_tip {
+        let mt = meta_tip.ok_or(VaultError::AuditTruncated)?;
         if mt != expected_prev {
+            return Err(VaultError::AuditTruncated);
+        }
+    } else if let Some(raw) = meta_count_raw {
+        let mc = raw.parse::<u64>().map_err(|_| VaultError::AuditTruncated)?;
+        if mc != 0 {
             return Err(VaultError::AuditTruncated);
         }
     }

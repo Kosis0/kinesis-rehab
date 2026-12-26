@@ -12,6 +12,8 @@ export const THERMAL_HOLD_DURATION_MS = 4000;
 const MAX_CONTINUOUS_GAP_MS = 10_000;
 const COLD_START_SPIKE_MS = 500;
 const MAX_EMA_SAMPLE_MS = 250;
+const STEP_UP_THRESHOLD_MS = 18;
+const STEP_UP_HOLD_DURATION_MS = 20_000;
 
 export interface ThermalWatchdogOptions {
   initialTier?: VisionTier;
@@ -53,18 +55,22 @@ export class ThermalWatchdog {
   private initialTier: VisionTier;
   private tier: VisionTier;
   private delegate: VisionDelegate;
+  private initialResolutionIndex: number;
   private resolutionIndex: number;
 
   private emaLatencyMs = 0;
   private hasSample = false;
+  private seenFirstFrame = false;
   private highLatencyDurationMs = 0;
+  private lowLatencyDurationMs = 0;
   private lastTsMs: number | null = null;
 
   constructor(options: ThermalWatchdogOptions = {}) {
     this.initialTier = options.initialTier ?? 'lite';
     this.tier = this.initialTier;
     this.delegate = options.initialDelegate ?? 'GPU';
-    this.resolutionIndex = clampResolutionIndex(options.initialResolutionIndex ?? 0);
+    this.initialResolutionIndex = clampResolutionIndex(options.initialResolutionIndex ?? 0);
+    this.resolutionIndex = this.initialResolutionIndex;
     this.thresholdMs = options.thresholdMs ?? THERMAL_THRESHOLD_MS;
     this.holdDurationMs = options.holdDurationMs ?? THERMAL_HOLD_DURATION_MS;
     this.alpha = options.alpha ?? THERMAL_EMA_ALPHA;
@@ -78,6 +84,7 @@ export class ThermalWatchdog {
     if (this.lastTsMs !== null) {
       if (ts < this.lastTsMs || ts - this.lastTsMs > MAX_CONTINUOUS_GAP_MS) {
         this.highLatencyDurationMs = 0;
+        this.lowLatencyDurationMs = 0;
       } else {
         dtMs = ts - this.lastTsMs;
       }
@@ -85,11 +92,13 @@ export class ThermalWatchdog {
     this.lastTsMs = ts;
 
     if (!this.hasSample) {
-      // Ignore a one-time cold WebGL shader-compilation spike on the very first frame
-      // so fast GPUs are never falsely throttled right after camera startup.
-      if (latency > COLD_START_SPIKE_MS) {
+      // Ignore a one-time cold WebGL shader-compilation spike on frame #1 ONLY
+      // so fast GPUs are never falsely throttled, while sustained stalls still trigger.
+      if (!this.seenFirstFrame && latency > COLD_START_SPIKE_MS) {
+        this.seenFirstFrame = true;
         return null;
       }
+      this.seenFirstFrame = true;
       this.emaLatencyMs = Math.min(latency, MAX_EMA_SAMPLE_MS);
       this.hasSample = true;
     } else {
@@ -99,8 +108,28 @@ export class ThermalWatchdog {
 
     if (this.emaLatencyMs > this.thresholdMs) {
       this.highLatencyDurationMs += dtMs;
+      this.lowLatencyDurationMs = 0;
+    } else if (
+      this.emaLatencyMs < STEP_UP_THRESHOLD_MS &&
+      this.resolutionIndex > this.initialResolutionIndex
+    ) {
+      this.highLatencyDurationMs = 0;
+      this.lowLatencyDurationMs += dtMs;
+      if (this.lowLatencyDurationMs >= STEP_UP_HOLD_DURATION_MS) {
+        const prev = CAPTURE_RESOLUTION_LADDER[this.resolutionIndex] ?? DEFAULT_RESOLUTION;
+        this.resolutionIndex -= 1;
+        const next = CAPTURE_RESOLUTION_LADDER[this.resolutionIndex] ?? DEFAULT_RESOLUTION;
+        this.lowLatencyDurationMs = 0;
+        return {
+          kind: 'resolution',
+          state: this.getState(),
+          reason: `Inference EMA ${this.emaLatencyMs.toFixed(1)} ms stayed below ${STEP_UP_THRESHOLD_MS} ms for ${(STEP_UP_HOLD_DURATION_MS / 1000).toFixed(0)} s; recovering capture resolution ${prev.label} → ${next.label}.`,
+        };
+      }
+      return null;
     } else {
       this.highLatencyDurationMs = 0;
+      this.lowLatencyDurationMs = 0;
       return null;
     }
 
@@ -171,10 +200,13 @@ export class ThermalWatchdog {
     if (options?.delegate !== undefined) {
       this.delegate = options.delegate;
     }
-    this.resolutionIndex = clampResolutionIndex(options?.resolutionIndex ?? 0);
+    this.initialResolutionIndex = clampResolutionIndex(options?.resolutionIndex ?? 0);
+    this.resolutionIndex = this.initialResolutionIndex;
     this.emaLatencyMs = 0;
     this.hasSample = false;
+    this.seenFirstFrame = false;
     this.highLatencyDurationMs = 0;
+    this.lowLatencyDurationMs = 0;
     this.lastTsMs = null;
   }
 }

@@ -157,29 +157,34 @@ export function adaptSilbernagelDose(
   avgRomDeg: number,
   clinicianCeilingDeg: number,
 ): DoseDecision {
-  const pain = Math.max(0, Math.min(10, Math.round(postPain010)));
-  const ceiling = Math.max(0, clinicianCeilingDeg);
-  const next: DailyDose = { ...current };
+  const painInvalid = !Number.isFinite(postPain010);
+  const pain = painInvalid ? 10 : Math.max(0, Math.min(10, Math.round(postPain010)));
+  const ceiling = Number.isFinite(clinicianCeilingDeg) ? Math.max(0, clinicianCeilingDeg) : 0;
+  const safeTargetRom = Number.isFinite(current.targetRomDeg) ? Math.max(0, current.targetRomDeg) : 0;
+  const next: DailyDose = { ...current, targetRomDeg: safeTargetRom };
 
-  if (pain >= 6 || nextDayFlare || restingPainTrendRising) {
+  if (painInvalid || pain >= 6 || nextDayFlare || restingPainTrendRising) {
     next.consecutiveFlares = current.consecutiveFlares + 1;
     next.consecutiveGreen = 0;
     const deloadedReps = Math.floor(current.repsPerSet * 0.75);
-    next.repsPerSet = Math.min(Math.max(current.repsPerSet, 3), Math.max(3, deloadedReps));
+    next.repsPerSet = Math.min(Math.max(1, current.repsPerSet), Math.max(1, deloadedReps));
     next.sets = Math.max(1, current.sets);
     next.restBetweenSetsS = Math.min(180, current.restBetweenSetsS + 30);
+    const romFloor = Math.max(15, safeTargetRom * 0.85);
     const safeRef =
       Number.isFinite(avgRomDeg) && avgRomDeg > 0
-        ? Math.min(avgRomDeg, current.targetRomDeg)
-        : current.targetRomDeg;
-    next.targetRomDeg = Math.max(0, Math.min(ceiling, Math.round(safeRef * 0.9 * 10) / 10));
+        ? Math.min(avgRomDeg, safeTargetRom)
+        : safeTargetRom;
+    next.targetRomDeg = Math.max(0, Math.min(ceiling, Math.round(Math.max(romFloor, safeRef * 0.9) * 10) / 10));
 
     const notify = pain >= 8 || next.consecutiveFlares >= 2 || restingPainTrendRising;
-    const rationale = restingPainTrendRising
-      ? 'Silbernagel Rule #3 triggered: week-over-week resting pain/stiffness rose. Deloading ~25% and flagging clinician review.'
-      : nextDayFlare
-        ? '24-hour symptom flare reported: volume reduced by ~25% with active-assisted option.'
-        : `Discomfort (${pain}/10) exceeded safe amber threshold: deloading volume by ~25% and extending rest.`;
+    const rationale = painInvalid
+      ? 'Invalid discomfort reading detected — pausing progression and deloading safely.'
+      : restingPainTrendRising
+        ? 'Silbernagel Rule #3 triggered: week-over-week resting pain/stiffness rose. Deloading ~25% and flagging clinician review.'
+        : nextDayFlare
+          ? '24-hour symptom flare reported: volume reduced by ~25% with active-assisted option.'
+          : `Discomfort (${pain}/10) exceeded safe amber threshold: deloading volume by ~25% and extending rest.`;
 
     return {
       zone: 'red',
@@ -191,9 +196,9 @@ export function adaptSilbernagelDose(
   }
 
   if (pain >= 3) {
-    next.consecutiveFlares = 0;
+    // Preserve consecutiveFlares across Amber so Red -> Amber -> Red still alerts clinician.
     next.consecutiveGreen = 0;
-    next.targetRomDeg = Math.max(0, Math.min(ceiling, current.targetRomDeg));
+    next.targetRomDeg = Math.max(0, Math.min(ceiling, safeTargetRom));
     next.restBetweenSetsS = Math.min(180, current.restBetweenSetsS + 15);
     return {
       zone: 'amber',
@@ -206,16 +211,24 @@ export function adaptSilbernagelDose(
 
   next.consecutiveFlares = 0;
   next.consecutiveGreen = current.consecutiveGreen + 1;
-  const romStep =
-    Number.isFinite(avgRomDeg) && avgRomDeg >= current.targetRomDeg * 0.92 ? 3.0 : 1.5;
-  next.targetRomDeg = Math.max(0, Math.min(ceiling, Math.round((current.targetRomDeg + romStep) * 10) / 10));
+  const achievedEnoughRom = !Number.isFinite(avgRomDeg) || avgRomDeg >= safeTargetRom * 0.75;
+  if (achievedEnoughRom) {
+    const romStep =
+      Number.isFinite(avgRomDeg) && avgRomDeg >= safeTargetRom * 0.92 ? 3.0 : 1.5;
+    next.targetRomDeg = Math.max(0, Math.min(ceiling, Math.round((safeTargetRom + romStep) * 10) / 10));
 
-  const maxRepDelta = Math.floor(current.repsPerSet * 0.1);
-  if (maxRepDelta > 0 && current.repsPerSet < 20) {
-    next.repsPerSet = current.repsPerSet + maxRepDelta;
-  } else if (current.repsPerSet < 10 && next.consecutiveGreen >= 2) {
-    next.repsPerSet = current.repsPerSet + 1;
-    next.consecutiveGreen = 0;
+    const maxRepDelta = Math.floor(current.repsPerSet * 0.1);
+    if (maxRepDelta > 0 && current.repsPerSet < 20) {
+      next.repsPerSet = current.repsPerSet + maxRepDelta;
+    } else if (current.repsPerSet < 10 && next.consecutiveGreen >= 2) {
+      next.repsPerSet = current.repsPerSet + 1;
+      next.consecutiveGreen = 0;
+    }
+  } else {
+    next.targetRomDeg = Math.max(0, Math.min(ceiling, safeTargetRom));
+  }
+  if (current.restBetweenSetsS > 45 && next.consecutiveGreen >= 1) {
+    next.restBetweenSetsS = Math.max(45, current.restBetweenSetsS - 15);
   }
 
   return {
@@ -240,9 +253,9 @@ export function computeDualTaskCost(
   singleTaskValue: number,
   dualTaskValue: number,
   higherIsBetter = true,
-): DualTaskCostResult {
+): DualTaskCostResult | null {
   if (!Number.isFinite(singleTaskValue) || singleTaskValue <= 0 || !Number.isFinite(dualTaskValue)) {
-    return { costPct: 0, interpretation: 'minimal' };
+    return null;
   }
   const raw = higherIsBetter
     ? ((singleTaskValue - dualTaskValue) / singleTaskValue) * 100
@@ -401,6 +414,7 @@ export interface ClinicalStoreState {
   profileDisplayName: string;
   preferredPosture: 'auto' | 'standing' | 'seated_desk';
   activeProfileId: string | null;
+  vaultProfileId?: string | null;
   lastDailyDoseAdjustment: DailyDoseAdjustment | null;
 }
 
@@ -903,18 +917,18 @@ export function recordDailyCheckIn(
   let nextAdjustment = store.lastDailyDoseAdjustment;
 
   // Close the 24-hour Silbernagel loop: auto-adapt dose once per day when a morning flare,
-  // high pain (>= 6), or rising resting-pain trend (Rule #3) is reported.
+  // red-flag warning, high pain (>= 6), or rising resting-pain trend (Rule #3) is reported.
   if (
-    (input.stiffnessOrFlare || pain >= 6 || restingTrendRising) &&
+    (input.stiffnessOrFlare || input.redFlagWarning || pain >= 6 || restingTrendRising) &&
     store.lastDailyDoseAdjustment?.dateIso !== dateIso
   ) {
     const decision = adaptSilbernagelDose(
       store.currentDose,
-      pain,
+      input.redFlagWarning ? Math.max(pain, 8) : pain,
       input.stiffnessOrFlare,
       restingTrendRising,
       store.currentDose.targetRomDeg,
-      Math.max(store.currentDose.targetRomDeg + 20, 140),
+      store.currentDose.targetRomDeg,
     );
     nextDose = decision.nextDose;
     nextAdjustment = {
@@ -973,14 +987,51 @@ export function loadClinicalStore(): ClinicalStoreState {
     const looksLikeSeedData =
       Array.isArray(parsed.sessions) &&
       parsed.sessions.some((s) => typeof s?.id === 'string' && s.id.startsWith('seed-'));
+    const finiteNum = (v: unknown, fb: number): number => {
+      const n = typeof v === 'number' ? v : Number(v);
+      return Number.isFinite(n) ? n : fb;
+    };
+    const safeSessions: StoredSession[] = Array.isArray(parsed.sessions)
+      ? parsed.sessions
+          .filter((s): s is StoredSession => Boolean(s && typeof s === 'object' && typeof s.id === 'string'))
+          .map((s) => ({
+            ...s,
+            dateIso: typeof s.dateIso === 'string' ? s.dateIso : '',
+            protocolId: typeof s.protocolId === 'string' ? s.protocolId : 'ortho_shoulder_abduction',
+            protocolName: typeof s.protocolName === 'string' ? s.protocolName : 'Exercise',
+            meanRomDeg: finiteNum(s.meanRomDeg, 0),
+            peakRomDeg: finiteNum(s.peakRomDeg, 0),
+            repCount: Math.max(0, Math.round(finiteNum(s.repCount, 0))),
+            meanLdlj: typeof s.meanLdlj === 'number' && Number.isFinite(s.meanLdlj) ? s.meanLdlj : null,
+            meanLsiPct: typeof s.meanLsiPct === 'number' && Number.isFinite(s.meanLsiPct) ? s.meanLsiPct : null,
+            postPain010: Math.max(0, Math.min(10, Math.round(finiteNum(s.postPain010, 0)))),
+            postRpe110: Math.max(1, Math.min(10, Math.round(finiteNum(s.postRpe110, 1)))),
+            zone: s.zone === 'red' || s.zone === 'amber' ? s.zone : 'green',
+            nextDayFlare: Boolean(s.nextDayFlare),
+            restingPainTrendRising: Boolean(s.restingPainTrendRising),
+          }))
+      : seed.sessions;
+    const safeCheckIns: DailyCheckInRecord[] = Array.isArray(parsed.dailyCheckIns)
+      ? parsed.dailyCheckIns
+          .filter((c): c is DailyCheckInRecord => Boolean(c && typeof c === 'object' && typeof c.dateIso === 'string'))
+          .map((c) => ({
+            ...c,
+            pain010: Math.max(0, Math.min(10, Math.round(finiteNum(c.pain010, 0)))),
+            stiffnessOrFlare: Boolean(c.stiffnessOrFlare),
+            redFlagWarning: Boolean(c.redFlagWarning),
+            tookRestDay: Boolean(c.tookRestDay),
+            note: typeof c.note === 'string' ? c.note : '',
+          }))
+      : [];
     return {
       ...seed,
       ...parsed,
+      sessions: safeSessions,
       careMode:
         parsed.careMode === 'between_visits' || parsed.careMode === 'self_guided'
           ? parsed.careMode
           : 'self_guided',
-      dailyCheckIns: Array.isArray(parsed.dailyCheckIns) ? parsed.dailyCheckIns : [],
+      dailyCheckIns: safeCheckIns,
       appointment: {
         nextVisitDateIso:
           parsed.appointment && typeof parsed.appointment.nextVisitDateIso === 'string'
@@ -1011,6 +1062,8 @@ export function loadClinicalStore(): ClinicalStoreState {
           : 'auto',
       activeProfileId:
         typeof parsed.activeProfileId === 'string' ? parsed.activeProfileId : null,
+      vaultProfileId:
+        typeof parsed.vaultProfileId === 'string' ? parsed.vaultProfileId : null,
       lastDailyDoseAdjustment:
         parsed.lastDailyDoseAdjustment &&
         typeof parsed.lastDailyDoseAdjustment.dateIso === 'string'
@@ -1105,13 +1158,17 @@ export function buildSoapReportHtmlPreview(
         Number.isFinite(s.estimatedErrorDeg)
           ? ` (±${s.estimatedErrorDeg.toFixed(1)}°)`
           : '';
+      const safeMean = Number.isFinite(s.meanRomDeg) ? s.meanRomDeg : 0;
+      const safePeak = Number.isFinite(s.peakRomDeg) ? s.peakRomDeg : 0;
+      const safeReps = Number.isFinite(s.repCount) ? Math.max(0, Math.round(s.repCount)) : 0;
+      const safePain = Number.isFinite(s.postPain010) ? Math.max(0, Math.min(10, Math.round(s.postPain010))) : 0;
       return `
       <tr>
         <td>${escapeHtml(s.dateIso)}</td>
-        <td>${s.meanRomDeg.toFixed(1)}°</td>
-        <td>${s.peakRomDeg.toFixed(1)}°</td>
-        <td>${s.repCount}</td>
-        <td>${s.postPain010}/10</td>
+        <td>${escapeHtml(safeMean.toFixed(1))}°</td>
+        <td>${escapeHtml(safePeak.toFixed(1))}°</td>
+        <td>${escapeHtml(String(safeReps))}</td>
+        <td>${escapeHtml(String(safePain))}/10</td>
         <td>${escapeHtml(`${confStr}${errStr}`)}</td>
         <td>${escapeHtml(s.zone.toUpperCase())}</td>
       </tr>`;
@@ -1151,13 +1208,18 @@ export function buildSoapReportHtmlPreview(
     store.appointment.notes.length > 0 ||
     Boolean(store.appointment.nextVisitDateIso);
 
+  const safeMdc = Number.isFinite(mdc95) ? mdc95 : 5;
+  const singleDot =
+    store.sessions.length === 1
+      ? `<circle cx="${(pad + 0.5 * (w - pad * 2)).toFixed(1)}" cy="${mapY(Number.isFinite(store.sessions[0]!.meanRomDeg) ? store.sessions[0]!.meanRomDeg : 0).toFixed(1)}" r="4.5" fill="#086962" />`
+      : '';
   const checkInRows = store.dailyCheckIns
     .slice(-10)
     .map(
       (c) => `
       <tr>
         <td>${escapeHtml(c.dateIso)}</td>
-        <td>${c.pain010}/10</td>
+        <td>${escapeHtml(String(Number.isFinite(c.pain010) ? c.pain010 : 0))}/10</td>
         <td>${escapeHtml(c.recommendation.replaceAll('_', ' '))}</td>
         <td>${c.tookRestDay ? 'Rest day' : c.stiffnessOrFlare ? 'Flare noted' : 'Active'}</td>
         <td>${escapeHtml(c.note || '—')}</td>
@@ -1223,12 +1285,12 @@ export function buildSoapReportHtmlPreview(
   <div class="meta">Protocol: ${safeName} · Generated ${escapeHtml(new Date().toISOString().slice(0, 10))} · Non-diagnostic home tracking summary</div>
   <div class="grid">
     <div class="kpi"><div class="kpi-lbl">Baseline → Latest ROM</div><div class="kpi-val">${baseline.toFixed(0)}° → ${latest.toFixed(0)}°</div></div>
-    <div class="kpi"><div class="kpi-lbl">Change (MDC95 ±${mdc95}°)</div><div class="kpi-val">${delta >= 0 ? '+' : ''}${delta.toFixed(1)}°</div></div>
-    <div class="kpi"><div class="kpi-lbl">Theil-Sen Trend</div><div class="kpi-val">${slope !== null ? `${slope >= 0 ? '+' : ''}${slope.toFixed(1)}°/sess` : '—'}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Change (MDC95 ±${escapeHtml(String(safeMdc))}°)</div><div class="kpi-val">${delta >= 0 ? '+' : ''}${escapeHtml(delta.toFixed(1))}°</div></div>
+    <div class="kpi"><div class="kpi-lbl">Theil-Sen Trend</div><div class="kpi-val">${slope !== null ? `${slope >= 0 ? '+' : ''}${escapeHtml(slope.toFixed(1))}°/sess` : '—'}</div></div>
   </div>
   <svg viewBox="0 0 ${w} ${h}" style="width:100%;border:1px solid #cfd8d6;border-radius:10px;background:#fbfcfb">
     <polygon points="${bandUpper} ${bandLower}" fill="rgba(8,105,98,0.12)" />
-    <polyline points="${polyline}" fill="none" stroke="#086962" stroke-width="2.5" stroke-linejoin="round" />
+    ${store.sessions.length > 1 ? `<polyline points="${polyline}" fill="none" stroke="#086962" stroke-width="2.5" stroke-linejoin="round" />` : singleDot}
   </svg>
   <table>
     <thead><tr><th>Date</th><th>Mean ROM</th><th>Peak ROM</th><th>Reps</th><th>NPRS Pain</th><th>Reliability</th><th>Zone</th></tr></thead>
@@ -1245,70 +1307,98 @@ export function buildFhirBundlePreview(
   protocolName: string,
   loincCode: string,
 ): string {
-  const entries = store.sessions.map((s, idx) => ({
-    fullUrl: `urn:uuid:00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+  const mkUuid = (): string => {
+    if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
+      return `urn:uuid:${globalThis.crypto.randomUUID()}`;
+    }
+    return `urn:uuid:${Date.now().toString(16).padStart(12, '0')}-${Math.random().toString(16).slice(2, 14).padStart(12, '0')}`;
+  };
+  const patientRef = mkUuid();
+  const patientEntry = {
+    fullUrl: patientRef,
     resource: {
-      resourceType: 'Observation',
-      status: 'final',
-      category: [
-        {
-          coding: [
-            {
-              system: 'http://terminology.hl7.org/CodeSystem/observation-category',
-              code: 'therapy',
-              display: 'Therapy',
-            },
-          ],
-        },
-      ],
-      code: {
-        coding: [
+      resourceType: 'Patient',
+      id: 'kinesis-patient',
+      name: [{ text: store.profileDisplayName || 'Local Profile' }],
+    },
+  };
+  const obsEntries = store.sessions.map((s, idx) => {
+    const safeMean = Number.isFinite(s.meanRomDeg) ? Number(s.meanRomDeg.toFixed(1)) : 0;
+    const safePain = Number.isFinite(s.postPain010)
+      ? Math.max(0, Math.min(10, Math.round(s.postPain010)))
+      : 0;
+    return {
+      fullUrl: mkUuid(),
+      resource: {
+        resourceType: 'Observation',
+        id: `obs-session-${idx + 1}`,
+        status: 'final',
+        category: [
           {
-            system: 'http://loinc.org',
-            code: loincCode,
-            display: protocolName,
+            coding: [
+              {
+                system: 'http://terminology.hl7.org/CodeSystem/observation-category',
+                code: 'exam',
+                display: 'Exam',
+              },
+            ],
           },
         ],
-        text: protocolName,
-      },
-      effectiveDateTime: `${s.dateIso}T12:00:00Z`,
-      valueQuantity: {
-        value: Number(s.meanRomDeg.toFixed(1)),
-        unit: 'deg',
-        system: 'http://unitsofmeasure.org',
-        code: 'deg',
-      },
-      component: [
-        {
-          code: { coding: [{ system: 'http://loinc.org', code: '72514-3', display: 'Pain severity NPRS' }] },
-          valueQuantity: { value: s.postPain010, unit: '{score}', system: 'http://unitsofmeasure.org' },
+        code: {
+          coding: [
+            {
+              system: 'http://loinc.org',
+              code: loincCode,
+              display: protocolName,
+            },
+          ],
+          text: protocolName,
         },
-      ],
-      note: [
-        {
-          text:
-            `Protocol ${protocolId} · ${s.repCount} reps · Zone ${s.zone.toUpperCase()}` +
-            (s.meanConfidence !== null &&
-            s.meanConfidence !== undefined &&
-            Number.isFinite(s.meanConfidence)
-              ? ` · Confidence ${Math.round(Math.max(0, Math.min(1, s.meanConfidence)) * 100)}%`
-              : '') +
-            (s.estimatedErrorDeg !== null &&
-            s.estimatedErrorDeg !== undefined &&
-            Number.isFinite(s.estimatedErrorDeg)
-              ? ` · Est. error ±${s.estimatedErrorDeg.toFixed(1)} deg`
-              : ''),
+        subject: { reference: patientRef },
+        effectiveDateTime: `${s.dateIso}T12:00:00Z`,
+        valueQuantity: {
+          value: safeMean,
+          unit: 'deg',
+          system: 'http://unitsofmeasure.org',
+          code: 'deg',
         },
-      ],
-    },
-  }));
+        component: [
+          {
+            code: { coding: [{ system: 'http://loinc.org', code: '72514-3', display: 'Pain severity NPRS' }] },
+            valueQuantity: {
+              value: safePain,
+              unit: '{score}',
+              system: 'http://unitsofmeasure.org',
+              code: '{score}',
+            },
+          },
+        ],
+        note: [
+          {
+            text:
+              `Protocol ${protocolId} · ${s.repCount} reps · Zone ${s.zone.toUpperCase()}` +
+              (s.meanConfidence !== null &&
+              s.meanConfidence !== undefined &&
+              Number.isFinite(s.meanConfidence)
+                ? ` · Confidence ${Math.round(Math.max(0, Math.min(1, s.meanConfidence)) * 100)}%`
+                : '') +
+              (s.estimatedErrorDeg !== null &&
+              s.estimatedErrorDeg !== undefined &&
+              Number.isFinite(s.estimatedErrorDeg)
+                ? ` · Est. error ±${s.estimatedErrorDeg.toFixed(1)} deg`
+                : ''),
+          },
+        ],
+      },
+    };
+  });
 
   return JSON.stringify(
     {
       resourceType: 'Bundle',
       type: 'collection',
       timestamp: new Date().toISOString(),
-      entry: entries,
+      entry: [patientEntry, ...obsEntries],
     },
     null,
     2,

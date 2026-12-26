@@ -167,12 +167,20 @@ export async function fetchVerifiedAsset(
   }
 
   if (!isPinnedSha256(entry.sha256)) {
-    return { bytes, verified: false, entry };
+    throw new ModelAssetFetchError(
+      'INVALID_MANIFEST',
+      filename,
+      `Model asset "${filename}" (${entry.id}) is missing a pinned SHA-256 digest while checksum verification is required.`,
+    );
   }
 
   const actual = await sha256Hex(buffer);
   if (actual === null) {
-    return { bytes, verified: false, entry };
+    throw new ModelAssetFetchError(
+      'CHECKSUM_MISMATCH',
+      filename,
+      `WebCrypto SHA-256 is unavailable; refusing to load unverified model asset "${filename}".`,
+    );
   }
 
   const expected = entry.sha256.trim().toLowerCase();

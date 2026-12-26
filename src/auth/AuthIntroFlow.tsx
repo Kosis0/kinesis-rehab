@@ -1,8 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useAccessibility } from '../accessibility/AccessibilityContext';
 import { ExerciseAnimator } from '../camera/ExerciseAnimator';
+import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { useAuth } from './AuthContext';
 
-type AuthView = 'intro' | 'signup' | 'signin' | 'verify' | 'forgot';
+type AuthView = 'intro' | 'signup' | 'signin' | 'verify' | 'forgot' | 'recovery';
 
 const INTRO_SLIDES = [
   {
@@ -49,19 +51,28 @@ function IntroBrandMark({ size = 'sm' }: { size?: 'sm' | 'lg' }) {
  */
 export function AuthIntroFlow() {
   const auth = useAuth();
-  const [view, setView] = useState<AuthView>('intro');
+  const { settings } = useAccessibility();
+  const [view, setView] = useState<AuthView>(() => (auth.passwordRecoveryPending ? 'recovery' : 'intro'));
   const [slideIndex, setSlideIndex] = useState(0);
 
   // Form states (stable names/ids for browser password managers & autofill)
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [consentAccepted, setConsentAccepted] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (auth.passwordRecoveryPending) {
+      setView('recovery');
+    }
+  }, [auth.passwordRecoveryPending]);
 
   const activeSlide = INTRO_SLIDES[slideIndex] ?? INTRO_SLIDES[0];
 
@@ -76,6 +87,10 @@ export function AuthIntroFlow() {
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+    if (!consentAccepted) {
+      setErrorMsg('Please confirm cloud progress sync consent to create an account.');
+      return;
+    }
     setBusy(true);
     try {
       const res = await auth.signUp({
@@ -159,6 +174,21 @@ export function AuthIntroFlow() {
     }
   };
 
+  const handleRecoverySubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setBusy(true);
+    try {
+      const res = await auth.updatePassword(newPassword);
+      if (!res.ok) {
+        setErrorMsg(res.error ?? 'Could not update your password.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="flex min-h-[100dvh] flex-col bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
       {/* Clean top bar (brand + instant jump to Sign In) */}
@@ -208,17 +238,19 @@ export function AuthIntroFlow() {
         {/* VIEW 1: 3-SLIDE INTERACTIVE INTRODUCTION */}
         {view === 'intro' && (
           <div className="view-enter grid grid-cols-1 items-center gap-6 lg:grid-cols-[minmax(0,1fr)_420px] lg:gap-10">
-            {/* Animated studio preview card */}
-            <div className="hero-stage-card overflow-hidden rounded-[28px] p-3.5 sm:p-5 lg:order-last">
-              <div className="relative h-56 w-full overflow-hidden rounded-[20px] border border-[var(--border-hairline)] sm:h-72">
+            {/* Animated studio preview card (Swiss Precision framed) */}
+            <div className="studio-card overflow-hidden rounded-[22px] p-3 sm:p-4 lg:order-last">
+              <div className="relative h-56 w-full overflow-hidden rounded-[16px] border border-[var(--border-hairline)] sm:h-72">
                 <ExerciseAnimator
                   motionKind={activeSlide.motionKind}
                   title={activeSlide.title}
                   concentricS={2.4}
                   holdMs={1200}
                   eccentricS={2.6}
+                  calmMotion={settings.calmMotion}
                 />
-                <span className="pointer-events-none absolute left-3 top-3 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 py-1 text-[11px] font-bold text-[var(--ink-primary)]">
+                <span className="pointer-events-none absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--surface-card)] px-2.5 py-1 font-mono text-[10.5px] font-bold text-[var(--ink-primary)] shadow-xs">
+                  <span aria-hidden="true" className="h-2 w-2 rounded-full bg-[var(--accent-bright)]" />
                   {activeSlide.eyebrow}
                 </span>
               </div>
@@ -304,14 +336,14 @@ export function AuthIntroFlow() {
                 <button
                   type="button"
                   onClick={() => switchView('signup')}
-                  className="btn-tactile min-h-14 w-full rounded-full bg-[var(--accent)] px-8 text-base font-bold text-white shadow-sm hover:bg-[var(--accent-hover)]"
+                  className="btn-tactile btn-primary-swiss min-h-14 w-full rounded-[14px] px-8 text-base font-extrabold"
                 >
                   Create Account
                 </button>
                 <button
                   type="button"
                   onClick={() => switchView('signin')}
-                  className="btn-tactile min-h-12 w-full rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-6 text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)]"
+                  className="btn-tactile min-h-12 w-full rounded-[12px] border border-[var(--border-strong)] bg-[var(--surface-card)] px-6 text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-well)]"
                 >
                   I Already Have an Account
                 </button>
@@ -323,39 +355,19 @@ export function AuthIntroFlow() {
         {/* VIEW 2: CREATE ACCOUNT / SIGN IN */}
         {(view === 'signup' || view === 'signin') && (
           <div className="view-enter mx-auto w-full max-w-[440px]">
-            <div className="studio-card rounded-[28px] p-5 sm:p-7">
-              <div
-                role="tablist"
-                aria-label="Account access"
-                className="mb-5 grid grid-cols-2 gap-1 rounded-2xl bg-[var(--surface-well)] p-1"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={view === 'signup'}
-                  onClick={() => switchView('signup')}
-                  className={`btn-tactile min-h-11 rounded-xl text-xs font-bold ${
-                    view === 'signup'
-                      ? 'bg-[var(--surface-card)] text-[var(--accent-ink)] shadow-xs'
-                      : 'text-[var(--ink-secondary)]'
-                  }`}
-                >
-                  Create Account
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={view === 'signin'}
-                  onClick={() => switchView('signin')}
-                  className={`btn-tactile min-h-11 rounded-xl text-xs font-bold ${
-                    view === 'signin'
-                      ? 'bg-[var(--surface-card)] text-[var(--accent-ink)] shadow-xs'
-                      : 'text-[var(--ink-secondary)]'
-                  }`}
-                >
-                  Sign In
-                </button>
-              </div>
+            <div className="studio-card rounded-[22px] p-5 sm:p-7">
+              <SegmentedControl<'signup' | 'signin'>
+                mode="tablist"
+                ariaLabel="Account access"
+                value={view}
+                onChange={(next) => switchView(next)}
+                fullWidth
+                className="mb-5"
+                options={[
+                  { value: 'signup', label: 'Create Account' },
+                  { value: 'signin', label: 'Sign In' },
+                ]}
+              />
 
               <h1 className="text-2xl font-extrabold tracking-[-0.03em]">
                 {view === 'signup' ? 'Create your account' : 'Welcome back'}
@@ -460,9 +472,22 @@ export function AuthIntroFlow() {
                     </div>
                   </div>
 
+                  <label className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-well)] p-3 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={consentAccepted}
+                      onChange={(e) => setConsentAccepted(e.target.checked)}
+                      required
+                      className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--accent)]"
+                    />
+                    <span>
+                      I consent to KINESIS securely syncing my exercise progress, check-ins, and symptom notes to my cloud account. Camera video and pose tracking stay on-device.
+                    </span>
+                  </label>
+
                   <button
                     type="submit"
-                    disabled={busy || !auth.cloudConfigured}
+                    disabled={busy || !auth.cloudConfigured || !consentAccepted}
                     className="btn-tactile min-h-14 w-full rounded-full bg-[var(--accent)] px-6 text-base font-bold text-white shadow-sm hover:bg-[var(--accent-hover)] disabled:opacity-50"
                   >
                     {busy ? 'Creating account…' : 'Create Account'}
@@ -679,6 +704,54 @@ export function AuthIntroFlow() {
               >
                 Back to Sign In
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 5: PASSWORD RECOVERY */}
+        {view === 'recovery' && (
+          <div className="view-enter mx-auto w-full max-w-[440px]">
+            <div className="studio-card rounded-[28px] p-6 sm:p-7">
+              <h1 className="text-2xl font-extrabold tracking-[-0.03em]">Set a new password</h1>
+              <p className="mt-1.5 text-sm leading-relaxed text-[var(--ink-secondary)]">
+                Choose a new password with at least 8 characters to regain access to your account.
+              </p>
+
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="mt-4 rounded-2xl border border-[var(--rose-border)] bg-[var(--rose-soft)] px-4 py-3 text-xs font-semibold text-[var(--rose-ink)]"
+                >
+                  {errorMsg}
+                </div>
+              )}
+
+              <form onSubmit={(e) => void handleRecoverySubmit(e)} className="mt-5 space-y-4">
+                <div>
+                  <label htmlFor="recovery-password" className="mb-1 block text-xs font-bold text-[var(--ink-primary)]">
+                    New password
+                  </label>
+                  <input
+                    id="recovery-password"
+                    name="new-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    enterKeyHint="done"
+                    minLength={8}
+                    required
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="auth-input min-h-12 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-well)] px-3.5 text-sm text-[var(--ink-primary)]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy || !auth.cloudConfigured}
+                  className="btn-tactile min-h-14 w-full rounded-full bg-[var(--accent)] px-6 text-base font-bold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  {busy ? 'Updating…' : 'Update Password'}
+                </button>
+              </form>
             </div>
           </div>
         )}

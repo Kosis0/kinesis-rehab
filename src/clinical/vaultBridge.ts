@@ -77,9 +77,19 @@ export async function getVaultBootstrapState(): Promise<VaultBootstrapState> {
       runtime: 'tauri',
       status: null,
       profiles: [],
-      locked: false,
+      // Fail closed on vault bootstrap error so locked profiles cannot be bypassed.
+      locked: true,
       error: err instanceof Error ? err.message : String(err),
     };
+  }
+}
+
+export async function lockVault(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await commands.lockVault();
+  } catch {
+    // Best effort
   }
 }
 
@@ -110,6 +120,14 @@ export async function unlockVaultProfile(
     return { authenticated: true, lockedRetryAfterS: null, error: null };
   }
   try {
+    if (pin === null) {
+      await commands.selectUnprotectedProfile(profileId);
+      return {
+        authenticated: true,
+        lockedRetryAfterS: null,
+        error: null,
+      };
+    }
     const res = await commands.authenticatePin(profileId, pin);
     return {
       authenticated: res.authenticated,
@@ -125,6 +143,17 @@ export async function unlockVaultProfile(
   }
 }
 
+export async function selectUnprotectedVaultProfile(
+  profileId: string,
+): Promise<ProfileDto | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await commands.selectUnprotectedProfile(profileId);
+  } catch {
+    return null;
+  }
+}
+
 export async function syncSessionToVault(
   profileId: string | null,
   session: StoredSession,
@@ -133,19 +162,31 @@ export async function syncSessionToVault(
   if (!isTauriRuntime() || !profileId) return null;
   try {
     const startedAt = `${session.dateIso}T12:00:00Z`;
+    const parsedDay = Date.parse(startedAt);
+    const dayIndex = Number.isFinite(parsedDay) ? Math.floor(parsedDay / 86_400_000) : 0;
+    const meanConfidence =
+      typeof session.meanConfidence === 'number' && Number.isFinite(session.meanConfidence)
+        ? Math.max(0, Math.min(1, session.meanConfidence))
+        : 1.0;
     return await commands.recordSession({
       profile_id: profileId,
       protocol_id: session.protocolId,
       started_at: startedAt,
       ended_at: startedAt,
-      day_index: null,
-      mean_rom_deg: session.meanRomDeg,
-      peak_rom_deg: session.peakRomDeg,
-      rep_count: session.repCount,
-      mean_ldlj: session.meanLdlj,
-      mean_lsi_pct: session.meanLsiPct,
+      day_index: dayIndex,
+      mean_rom_deg: Number.isFinite(session.meanRomDeg) ? session.meanRomDeg : 0,
+      peak_rom_deg: Number.isFinite(session.peakRomDeg) ? session.peakRomDeg : 0,
+      rep_count: Math.max(0, Math.round(session.repCount)),
+      mean_ldlj:
+        typeof session.meanLdlj === 'number' && Number.isFinite(session.meanLdlj)
+          ? session.meanLdlj
+          : null,
+      mean_lsi_pct:
+        typeof session.meanLsiPct === 'number' && Number.isFinite(session.meanLsiPct)
+          ? session.meanLsiPct
+          : null,
       mean_dtw_score: null,
-      mean_confidence: session.meanConfidence ?? null,
+      mean_confidence: meanConfidence,
       pre_screen_json: JSON.stringify({ cleared: true }),
       post_nprs: session.postPain010,
       post_rpe: session.postRpe110,
@@ -168,7 +209,8 @@ export async function syncSessionToVault(
       safety_events: [],
       fine_motor_metrics: [],
     });
-  } catch {
+  } catch (err) {
+    console.error('[vaultBridge] syncSessionToVault failed:', err);
     return null;
   }
 }
@@ -259,10 +301,11 @@ export async function generateClinicalSoapHtml(
   mdc95: number,
   notes: string,
 ): Promise<string> {
-  if (isTauriRuntime() && store.activeProfileId) {
+  const vaultProfileId = store.vaultProfileId ?? store.activeProfileId;
+  if (isTauriRuntime() && vaultProfileId) {
     try {
       return await commands.generateSoapReportHtml({
-        profile_id: store.activeProfileId,
+        profile_id: vaultProfileId,
         protocol_id: protocolId,
         generated_at_iso: new Date().toISOString().slice(0, 10),
         clinician_notes: notes,
@@ -280,10 +323,11 @@ export async function generateClinicalFhirBundle(
   protocolName: string,
   loincCode: string,
 ): Promise<string> {
-  if (isTauriRuntime() && store.activeProfileId) {
+  const vaultProfileId = store.vaultProfileId ?? store.activeProfileId;
+  if (isTauriRuntime() && vaultProfileId) {
     try {
       return await commands.generateFhirBundle({
-        profile_id: store.activeProfileId,
+        profile_id: vaultProfileId,
         protocol_id: protocolId,
         generated_at_iso: new Date().toISOString().slice(0, 10),
         clinician_notes: '',
@@ -310,19 +354,56 @@ export async function hydrateStoreFromVault(
 ): Promise<ClinicalStoreState> {
   if (!isTauriRuntime() || !profileId) return baseStore;
   try {
-    const [sessions, prescriptions] = await Promise.all([
+    const [sessions, prescriptions, proms] = await Promise.all([
       commands.listSessions(profileId, null),
       commands.listPrescriptions(profileId),
+      commands.listProms(profileId),
     ]);
 
     let nextStore: ClinicalStoreState = {
       ...baseStore,
-      activeProfileId: profileId,
+      vaultProfileId: profileId,
+      activeProfileId: baseStore.activeProfileId ?? profileId,
     };
+
+    if (proms.length > 0) {
+      const mappedProms: StoredPromRecord[] = proms
+        .filter(
+          (p) =>
+            p.prom_kind === 'PSFS' ||
+            p.prom_kind === 'QuickDASH' ||
+            p.prom_kind === 'KOOS-JR' ||
+            p.prom_kind === 'NDI',
+        )
+        .map((p) => {
+          let summary = '';
+          try {
+            const parsed = JSON.parse(p.payload_json) as { summary?: unknown };
+            if (typeof parsed.summary === 'string') summary = parsed.summary;
+          } catch {
+            // Keep empty summary if payload is non-JSON
+          }
+          return {
+            id: p.id,
+            kind: p.prom_kind as StoredPromRecord['kind'],
+            dateIso: p.recorded_at.slice(0, 10),
+            score: typeof p.score === 'number' && Number.isFinite(p.score) ? p.score : 0,
+            summary,
+          };
+        });
+      if (mappedProms.length > 0) {
+        nextStore = {
+          ...nextStore,
+          proms: mappedProms,
+          usingSampleData: false,
+        };
+      }
+    }
 
     if (sessions.length > 0) {
       const mapped: StoredSession[] = sessions.map((s) => {
-        const pain = s.post_nprs ?? 2;
+        const pain = typeof s.post_nprs === 'number' && Number.isFinite(s.post_nprs) ? s.post_nprs : 0;
+        const rpe = typeof s.post_rpe === 'number' && Number.isFinite(s.post_rpe) ? s.post_rpe : 1;
         const zone: SilbernagelZone = pain >= 6 ? 'red' : pain >= 3 ? 'amber' : 'green';
         return {
           id: s.id,
@@ -335,7 +416,7 @@ export async function hydrateStoreFromVault(
           meanLdlj: s.mean_ldlj,
           meanLsiPct: s.mean_lsi_pct,
           postPain010: pain,
-          postRpe110: s.post_rpe ?? 4,
+          postRpe110: rpe,
           zone,
           nextDayFlare: false,
           restingPainTrendRising: false,
@@ -349,8 +430,9 @@ export async function hydrateStoreFromVault(
       };
     }
 
+    const nowIso = new Date().toISOString();
     const activeRx = [...prescriptions]
-      .filter((p) => !p.revoked_at)
+      .filter((p) => !p.revoked_at && (!p.expires_at_iso || p.expires_at_iso > nowIso))
       .sort((a, b) => b.imported_at.localeCompare(a.imported_at))[0];
     if (activeRx) {
       const parsed = parsePrescriptionPayload(activeRx.payload_json);
@@ -386,8 +468,8 @@ export async function exportEncryptedVaultBackup(
       error: 'Encrypted vault backups are available in the Tauri desktop/mobile app.',
     };
   }
-  if (!passphrase || passphrase.length < 8) {
-    return { ok: false, error: 'Use a passphrase of at least 8 characters.' };
+  if (!passphrase || passphrase.length < 12) {
+    return { ok: false, error: 'Use a passphrase of at least 12 characters.' };
   }
   try {
     const b64 = await commands.exportEncryptedBackupB64(passphrase);
@@ -509,7 +591,7 @@ export async function importSignedPrescription(
   return {
     ok: true,
     id: `local-rx-${Date.now()}`,
-    clinicianTrusted: true,
+    clinicianTrusted: false,
     fingerprint: verified.fingerprint,
   };
 }

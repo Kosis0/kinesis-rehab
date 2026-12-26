@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { InsightMetricCard } from '../components/ui/InsightMetricCard';
+import { SegmentedControl } from '../components/ui/SegmentedControl';
 import {
-  buildFhirBundlePreview,
   buildSoapReportHtmlPreview,
   computeAdherenceMetrics,
   computeTheilSenSlope,
@@ -37,6 +38,7 @@ import {
   parsePrescriptionPayload,
   signPrescription,
   verifyPrescription,
+  type ClinicianKeypair,
   type PrescriptionVerifyResult,
   type SignedPrescription,
 } from '../clinical/prescriptionCrypto';
@@ -177,7 +179,6 @@ export function ClinicalRxView({
   const [toast, setToast] = useState<string | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const notesId = useId();
   const rxImportId = useId();
   const rxFileId = useId();
@@ -196,6 +197,7 @@ export function ClinicalRxView({
   const [rxHoldMs, setRxHoldMs] = useState(store.currentDose.holdMs);
   const [clinicianLabel, setClinicianLabel] = useState('Dr. Example, PT');
   const [signedFingerprint, setSignedFingerprint] = useState<string | null>(null);
+  const clinicianKeypairRef = useRef<ClinicianKeypair | null>(null);
   const [rxImportText, setRxImportText] = useState('');
   const [rxImportPreview, setRxImportPreview] = useState<{
     rx: SignedPrescription;
@@ -236,10 +238,12 @@ export function ClinicalRxView({
     void getVaultSummary().then(setVaultInfo);
   }, []);
 
+  const activeVaultProfileId = store.vaultProfileId ?? store.activeProfileId;
+
   useEffect(() => {
-    if (section !== 'clinician' || !store.activeProfileId) return;
-    void listVaultPrescriptions(store.activeProfileId).then(setVaultPrescriptions);
-  }, [section, store.activeProfileId]);
+    if (section !== 'clinician' || !activeVaultProfileId) return;
+    void listVaultPrescriptions(activeVaultProfileId).then(setVaultPrescriptions);
+  }, [section, activeVaultProfileId]);
 
   useEffect(() => {
     const trimmed = rxImportText.trim();
@@ -268,7 +272,10 @@ export function ClinicalRxView({
   const handleExportSignedRx = async () => {
     setRxBusy(true);
     try {
-      const keypair = await generateClinicianKeypair();
+      if (!clinicianKeypairRef.current) {
+        clinicianKeypairRef.current = await generateClinicianKeypair();
+      }
+      const keypair = clinicianKeypairRef.current;
       const fingerprint = await computeKeyFingerprint(keypair.publicKeyB64);
       const issuedAt = new Date().toISOString();
       const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
@@ -313,19 +320,18 @@ export function ClinicalRxView({
     setRxBusy(true);
     try {
       const rawJson = JSON.stringify(rxImportPreview.rx);
-      if (vaultInfo.runtime === 'tauri') {
-        const trust = await trustVaultClinicianKey(
-          rxImportPreview.rx.clinician_label,
-          rxImportPreview.rx.ed25519_public_key_b64,
-        );
-        if (!trust.ok) {
-          setRxImportError(trust.error ?? 'Could not trust clinician key.');
-          return;
-        }
-      }
-      const res = await importSignedPrescription(store.activeProfileId, rawJson, vaultInfo.runtime === 'tauri');
+      // Never auto-trust an untrusted public key from pasted JSON!
+      // Strict trust requires explicit out-of-band fingerprint confirmation in Trusted Clinicians.
+      const res = await importSignedPrescription(
+        store.vaultProfileId ?? store.activeProfileId,
+        rawJson,
+        vaultInfo.runtime === 'tauri',
+      );
       if (!res.ok) {
-        setRxImportError(res.error ?? 'Could not import prescription.');
+        setRxImportError(
+          res.error ??
+            `Could not import prescription. Verify clinician fingerprint ${rxImportPreview.check.fingerprint} and add them to Trusted Clinicians first.`,
+        );
         return;
       }
       const item = rxImportPreview.rx.items[0];
@@ -350,12 +356,33 @@ export function ClinicalRxView({
         setRxReps(item.reps_per_set);
         setRxHoldMs(item.hold_ms);
       }
-      if (store.activeProfileId) {
-        setVaultPrescriptions(await listVaultPrescriptions(store.activeProfileId));
+      if (activeVaultProfileId) {
+        setVaultPrescriptions(await listVaultPrescriptions(activeVaultProfileId));
       }
       setRxImportText('');
       setRxImportPreview(null);
       showToast('Verified prescription applied to your plan.');
+    } finally {
+      setRxBusy(false);
+    }
+  };
+
+  const handleTrustPreviewClinician = async () => {
+    if (!rxImportPreview?.check.valid) return;
+    setRxBusy(true);
+    setRxImportError(null);
+    try {
+      const res = await trustVaultClinicianKey(
+        rxImportPreview.rx.clinician_label,
+        rxImportPreview.rx.ed25519_public_key_b64,
+      );
+      if (!res.ok) {
+        setRxImportError(res.error ?? 'Could not trust clinician key.');
+        return;
+      }
+      showToast(
+        `Trusted ${rxImportPreview.rx.clinician_label} (${rxImportPreview.check.fingerprint}).`,
+      );
     } finally {
       setRxBusy(false);
     }
@@ -438,14 +465,14 @@ export function ClinicalRxView({
   };
 
   const handleChangePin = async () => {
-    if (!store.activeProfileId) {
+    if (!activeVaultProfileId) {
       setSecurityMsg({ text: 'Unlock a Tauri vault profile to update its PIN.', tone: 'err' });
       return;
     }
     setSecurityBusy(true);
     setSecurityMsg(null);
     try {
-      const res = await changeVaultPin(store.activeProfileId, currentPin || null, newPin || null);
+      const res = await changeVaultPin(activeVaultProfileId, currentPin || null, newPin || null);
       if (res.ok) {
         setCurrentPin('');
         setNewPin('');
@@ -485,23 +512,6 @@ export function ClinicalRxView({
     { id: 'checkins', label: 'Body Check-In' },
     { id: 'clinician', label: isBetweenVisits ? 'Clinician & Plan' : 'Plan & Export' },
   ];
-
-  const handleTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const idx = SECTIONS.findIndex((t) => t.id === section);
-    if (idx < 0) return;
-    let next = idx;
-    if (e.key === 'ArrowRight') next = (idx + 1) % SECTIONS.length;
-    else if (e.key === 'ArrowLeft') next = (idx - 1 + SECTIONS.length) % SECTIONS.length;
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = SECTIONS.length - 1;
-    else return;
-    e.preventDefault();
-    const target = SECTIONS[next];
-    if (target) {
-      setSection(target.id);
-      tabRefs.current[next]?.focus();
-    }
-  };
 
   // Progress calculations
   const mdc95 = rxProtocol.meta.mdc95 || 6.0;
@@ -594,7 +604,7 @@ export function ClinicalRxView({
     };
     saveClinicalStore(nextStore);
     setStore(nextStore);
-    void syncPromToVault(store.activeProfileId, newProm);
+    void syncPromToVault(activeVaultProfileId, newProm);
     showToast(`${meta.plainLabel} check-in saved.`);
   };
 
@@ -625,7 +635,6 @@ export function ClinicalRxView({
     downloadTextFile('kinesis-fhir-r4-bundle.json', json, 'application/json');
     showToast('FHIR R4 bundle downloaded.');
   };
-  void buildFhirBundlePreview;
 
   // Smooth SVG chart geometry
   const cw = 720;
@@ -707,46 +716,28 @@ export function ClinicalRxView({
         )}
       </div>
 
-      {/* Clean 3-Section Switch */}
-      <div
-        role="tablist"
-        aria-label="Progress sections"
-        onKeyDown={handleTabKeyDown}
-        className="inline-flex w-full flex-wrap gap-1 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-well)] p-1 sm:w-auto"
-      >
-        {SECTIONS.map((t, idx) => {
-          const active = section === t.id;
-          return (
-            <button
-              key={t.id}
-              ref={(el) => {
-                tabRefs.current[idx] = el;
-              }}
-              role="tab"
-              type="button"
-              aria-selected={active}
-              tabIndex={active ? 0 : -1}
-              onClick={() => setSection(t.id)}
-              className={`btn-tactile min-h-10 flex-1 rounded-xl px-4 text-xs font-bold sm:flex-none sm:px-5 ${
-                active
-                  ? 'bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-xs'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* Sliding Swiss Precision 3-Section Switch (21st.dev Segmented Tabs) */}
+      <SegmentedControl<DisplaySection>
+        mode="tablist"
+        ariaLabel="Progress sections"
+        value={section}
+        onChange={setSection}
+        fullWidth
+        className="sm:w-auto sm:inline-flex"
+        options={SECTIONS.map((t) => ({ value: t.id, label: t.label }))}
+      />
 
       {/* SECTION 1: OVERVIEW */}
       {section === 'progress' && (
-        <div className="space-y-5">
-          {/* Plain-English Insight Banner */}
-          <section className="hero-stage-card rounded-[24px] p-5 sm:p-6">
-            <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-4 sm:space-y-5">
+          {/* Plain-English Swiss Insight Header + 3-up Spark-Bar KPI Cards */}
+          <section className="studio-card rounded-[20px] p-5 sm:p-6">
+            <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
               <div className="max-w-lg">
-                <h2 className="text-xl font-extrabold tracking-[-0.025em] text-[var(--ink-primary)] sm:text-2xl">
+                <span className="inline-flex rounded-[7px] bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-[10px] font-bold tracking-[0.06em] text-[var(--accent-ink)] uppercase">
+                  {store.sessions.length === 0 ? 'Getting Started' : meaningfulGain ? 'Improving · >MDC95' : 'Building Consistency'}
+                </span>
+                <h2 className="mt-2.5 text-xl font-extrabold tracking-[-0.03em] text-[var(--ink-primary)] sm:text-2xl">
                   {store.sessions.length === 0
                     ? 'Ready for your first session'
                     : meaningfulGain
@@ -769,26 +760,26 @@ export function ClinicalRxView({
                 )}
               </div>
 
-              <div className="grid grid-cols-3 gap-4 sm:flex sm:gap-7">
-                <div>
-                  <div className="text-[11px] font-semibold text-[var(--ink-muted)]">Sessions</div>
-                  <div className="tabular-nums mt-0.5 text-2xl font-extrabold text-[var(--ink-primary)]">
-                    {store.sessions.length}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] font-semibold text-[var(--ink-muted)]">Comfort</div>
-                  <div className="mt-0.5 text-base font-extrabold leading-tight text-[var(--accent-ink)] sm:text-lg">
-                    {painPlainLabel(latestSession?.postPain010 ?? null)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] font-semibold text-[var(--ink-muted)]">Active Days</div>
-                  <div className="tabular-nums mt-0.5 text-2xl font-extrabold text-[var(--ink-primary)]">
-                    {adherence.activeDaysLast30}
-                    <span className="ml-1 text-xs font-medium text-[var(--ink-muted)]">of 30</span>
-                  </div>
-                </div>
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3 lg:min-w-[390px]">
+                <InsightMetricCard
+                  label="Sessions"
+                  value={String(store.sessions.length)}
+                  delta={store.sessions.length > 0 ? 'Logged on-device' : 'Ready'}
+                  deltaTone="neutral"
+                />
+                <InsightMetricCard
+                  label="Comfort"
+                  value={latestSession?.postPain010 !== null && latestSession?.postPain010 !== undefined ? `${latestSession.postPain010}/10` : '—'}
+                  delta={painPlainLabel(latestSession?.postPain010 ?? null)}
+                  deltaTone={(latestSession?.postPain010 ?? 0) >= 3 ? 'amber' : 'accent'}
+                />
+                <InsightMetricCard
+                  label="Active Days"
+                  value={String(adherence.activeDaysLast30)}
+                  delta="of 30 days"
+                  deltaTone="accent"
+                  bars={store.sessions.slice(-5).map((s) => Math.max(0.25, Math.min(1, s.meanRomDeg / Math.max(1, latestRom || 120))))}
+                />
               </div>
             </div>
           </section>
@@ -1365,36 +1356,16 @@ export function ClinicalRxView({
                 <h2 className="text-sm font-bold text-[var(--ink-primary)]">Privacy &amp; Device Storage</h2>
                 <div className="mt-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-4 text-xs">
                   <div className="font-bold text-[var(--accent-ink)]">
-                    {vaultInfo.runtime === 'tauri' ? 'Encrypted Local Storage Active' : 'Private Browser Preview Active'}
+                    {vaultInfo.runtime === 'tauri'
+                      ? 'Encrypted Local Vault + Cloud Sync'
+                      : 'On-Device Camera + Cloud Sync'}
                   </div>
                   <div className="mt-1 text-[var(--ink-secondary)]">
-                    All progress stays strictly on this device.
+                    Camera video and pose tracking stay strictly on this device. Structured progress syncs to KINESIS Cloud when signed in.
                     {vaultInfo.auditEntries !== null ? ` · ${vaultInfo.auditEntries} audit entries verified` : ''}
                   </div>
                 </div>
               </div>
-
-              <label className="flex cursor-pointer items-start justify-between gap-3 rounded-2xl bg-[var(--surface-well)] p-4">
-                <div>
-                  <div className="text-xs font-semibold text-[var(--ink-primary)]">
-                    Optional Face Sign-In
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                    Off by default. Stays on this device and can be wiped anytime.
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={store.biometricConsentOptIn}
-                  onChange={(e) => {
-                    const next = { ...store, biometricConsentOptIn: e.target.checked };
-                    saveClinicalStore(next);
-                    setStore(next);
-                    showToast(e.target.checked ? 'Opt-in preference saved locally.' : 'Disabled.');
-                  }}
-                  className="mt-0.5 h-5 w-5 accent-[var(--accent)]"
-                />
-              </label>
 
               <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-3">
                 <button
@@ -1450,7 +1421,7 @@ export function ClinicalRxView({
                   )}
                   <div className="flex flex-wrap items-end gap-2">
                     <label htmlFor={backupPassId} className="min-w-44 flex-1 text-[11px] font-medium text-[var(--ink-secondary)]">
-                      Backup passphrase (8+ chars)
+                      Backup passphrase (12+ chars)
                       <input
                         id={backupPassId}
                         type="password"
@@ -1745,14 +1716,26 @@ export function ClinicalRxView({
                       </div>
                     )}
                     {rxImportPreview.check.valid && (
-                      <button
-                        type="button"
-                        disabled={rxBusy}
-                        onClick={() => void handleApplyImportedRx()}
-                        className="btn-tactile mt-3 min-h-10 rounded-full bg-[var(--accent)] px-5 text-xs font-bold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
-                      >
-                        Apply This Plan
-                      </button>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {vaultInfo.runtime === 'tauri' && rxImportPreview.check.fingerprint && (
+                          <button
+                            type="button"
+                            disabled={rxBusy}
+                            onClick={() => void handleTrustPreviewClinician()}
+                            className="btn-tactile min-h-10 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-4 text-xs font-semibold text-[var(--ink-primary)] disabled:opacity-50"
+                          >
+                            Trust Clinician Fingerprint ({rxImportPreview.check.fingerprint})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={rxBusy}
+                          onClick={() => void handleApplyImportedRx()}
+                          className="btn-tactile min-h-10 rounded-full bg-[var(--accent)] px-5 text-xs font-bold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                        >
+                          Apply This Plan
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}
@@ -1777,9 +1760,9 @@ export function ClinicalRxView({
                             <button
                               type="button"
                               onClick={() => {
-                                void revokeVaultPrescription(store.activeProfileId, vp.id).then(async (r) => {
-                                  if (r.ok && store.activeProfileId) {
-                                    setVaultPrescriptions(await listVaultPrescriptions(store.activeProfileId));
+                                void revokeVaultPrescription(activeVaultProfileId, vp.id).then(async (r) => {
+                                  if (r.ok && activeVaultProfileId) {
+                                    setVaultPrescriptions(await listVaultPrescriptions(activeVaultProfileId));
                                     showToast('Care plan removed.');
                                   }
                                 });

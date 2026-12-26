@@ -1,3 +1,4 @@
+import { findProtocolOrNull } from './protocols';
 import type { Landmark3D, Point2, PoseFrame } from './types';
 
 export const BONE_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
@@ -71,8 +72,16 @@ function minJerk(u: number): number {
 }
 
 export function isSagittalProtocol(protocolId: string): boolean {
+  const proto = findProtocolOrNull(protocolId);
+  if (proto) {
+    return proto.meta.required_plane === 'sagittal';
+  }
   return (
-    protocolId === 'ortho_shoulder_flexion' || protocolId === 'ortho_seated_knee_extension'
+    protocolId === 'ortho_shoulder_flexion' ||
+    protocolId === 'ortho_seated_knee_extension' ||
+    protocolId === 'neuro_reaching_smoothness' ||
+    protocolId === 'balance_sit_to_stand' ||
+    protocolId === 'posture_cervical_reset'
   );
 }
 

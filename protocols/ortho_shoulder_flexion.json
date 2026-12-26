@@ -7,7 +7,7 @@
   "modality": "full_body",
   "required_plane": "sagittal",
   "coding": {
-    "loinc": "41355-9",
+    "loinc": "41295-7",
     "snomed_body_site": "16982005",
     "ucum_unit": "deg"
   },

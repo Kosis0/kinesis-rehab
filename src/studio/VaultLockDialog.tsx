@@ -74,9 +74,9 @@ export function VaultLockDialog({ open, profiles, onUnlocked }: VaultLockDialogP
         <span className="inline-flex rounded-full bg-[var(--accent-soft)] px-3 py-0.5 text-[11px] font-bold text-[var(--accent-ink)] uppercase">
           Encrypted Local Vault
         </span>
-        <h1 id={titleId} className="text-xl font-bold tracking-[-0.025em]">
+        <h2 id={titleId} className="text-xl font-bold tracking-[-0.025em]">
           Unlock your profile
-        </h1>
+        </h2>
         <p className="text-xs text-[var(--ink-secondary)]">
           Protected on-device with XChaCha20-Poly1305 &amp; Argon2id PIN hashing.
         </p>

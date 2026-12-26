@@ -125,7 +125,8 @@ impl IkSolver {
                     }
                 }
                 let len = median(&mut vals).ok_or(IkError::InsufficientVisibility(name))?;
-                if !(0.05..=1.2).contains(&len) {
+                let (min_b, max_b) = segment_bounds(name);
+                if !(min_b..=max_b).contains(&len) {
                     return Err(IkError::InvalidSegmentLength {
                         segment: name,
                         length_m: len,
@@ -164,7 +165,8 @@ impl IkSolver {
                     }
                 }
                 let len = median(&mut vals).ok_or(IkError::InsufficientVisibility(name))?;
-                if !(0.05..=1.2).contains(&len) {
+                let (min_b, max_b) = segment_bounds(name);
+                if !(min_b..=max_b).contains(&len) {
                     return Err(IkError::InvalidSegmentLength {
                         segment: name,
                         length_m: len,
@@ -198,7 +200,8 @@ impl IkSolver {
                     }
                 }
                 let len = median(&mut vals).ok_or(IkError::InsufficientVisibility(name))?;
-                if !(0.05..=0.8).contains(&len) {
+                let (min_b, max_b) = segment_bounds(name);
+                if !(min_b..=max_b).contains(&len) {
                     return Err(IkError::InvalidSegmentLength {
                         segment: name,
                         length_m: len,
@@ -226,10 +229,31 @@ impl IkSolver {
         let calibrated = match try_calibrate(vis_th) {
             Ok(full) => full,
             Err(full_err) => {
-                // Graceful seated / upper-body partial calibration fallback:
-                // if upper-body segments are visible (>= 0.50), calibrate them directly
-                // and infer proportional lower-body segment lengths from shoulder width.
+                // Graceful per-segment partial calibration fallback: preserve any valid
+                // lower-body/head segments that WERE visible and only infer missing ones
+                // proportionally from shoulder width (avoiding discarding good legs when
+                // nose or far leg is occluded).
                 let upper_th = vis_th.min(0.50);
+                let measure_pair_opt =
+                    |a: PoseLandmarkId, b: PoseLandmarkId, name: &'static str| -> Option<f64> {
+                        let mut vals = Vec::with_capacity(neutral_frames.len());
+                        for frame in neutral_frames {
+                            let la = frame[a.idx()];
+                            let lb = frame[b.idx()];
+                            if la.is_finite()
+                                && lb.is_finite()
+                                && la.visibility >= upper_th
+                                && lb.visibility >= upper_th
+                            {
+                                let d = (lb.to_vec() - la.to_vec()).norm();
+                                if d.is_finite() && d > 0.01 {
+                                    vals.push(d);
+                                }
+                            }
+                        }
+                        let (min_b, max_b) = segment_bounds(name);
+                        median(&mut vals).filter(|len| (min_b..=max_b).contains(len))
+                    };
                 let measure_pair_upper = |a: PoseLandmarkId,
                                           b: PoseLandmarkId,
                                           name: &'static str|
@@ -250,13 +274,49 @@ impl IkSolver {
                         }
                     }
                     let len = median(&mut vals).ok_or(IkError::InsufficientVisibility(name))?;
-                    if !(0.05..=1.2).contains(&len) {
+                    let (min_b, max_b) = segment_bounds(name);
+                    if !(min_b..=max_b).contains(&len) {
                         return Err(IkError::InvalidSegmentLength {
                             segment: name,
                             length_m: len,
                         });
                     }
                     Ok(len)
+                };
+
+                let measure_mid_to_mid_opt = |a1: PoseLandmarkId,
+                                              a2: PoseLandmarkId,
+                                              b1: PoseLandmarkId,
+                                              b2: PoseLandmarkId,
+                                              name: &'static str|
+                 -> Option<f64> {
+                    let mut vals = Vec::with_capacity(neutral_frames.len());
+                    for frame in neutral_frames {
+                        let (la1, la2, lb1, lb2) = (
+                            frame[a1.idx()],
+                            frame[a2.idx()],
+                            frame[b1.idx()],
+                            frame[b2.idx()],
+                        );
+                        if la1.is_finite()
+                            && la2.is_finite()
+                            && lb1.is_finite()
+                            && lb2.is_finite()
+                            && la1.visibility >= upper_th
+                            && la2.visibility >= upper_th
+                            && lb1.visibility >= upper_th
+                            && lb2.visibility >= upper_th
+                        {
+                            let d = (0.5 * (lb1.to_vec() + lb2.to_vec())
+                                - 0.5 * (la1.to_vec() + la2.to_vec()))
+                            .norm();
+                            if d.is_finite() && d > 0.01 {
+                                vals.push(d);
+                            }
+                        }
+                    }
+                    let (min_b, max_b) = segment_bounds(name);
+                    median(&mut vals).filter(|len| (min_b..=max_b).contains(len))
                 };
 
                 let measure_neck_opt = || -> Option<f64> {
@@ -274,7 +334,8 @@ impl IkSolver {
                         {
                             let ma = 0.5 * (ls.to_vec() + rs.to_vec());
                             let d = (nose.to_vec() - ma).norm();
-                            if d.is_finite() && (0.05..=0.8).contains(&d) {
+                            let (min_b, max_b) = segment_bounds("neck");
+                            if d.is_finite() && (min_b..=max_b).contains(&d) {
                                 vals.push(d);
                             }
                         }
@@ -282,7 +343,6 @@ impl IkSolver {
                     median(&mut vals)
                 };
 
-                // Only trigger fallback when the lower-body segments caused failure.
                 if matches!(
                     full_err,
                     IkError::InsufficientVisibility(
@@ -305,20 +365,38 @@ impl IkSolver {
                     let right_forearm =
                         measure_pair_upper(RightElbow, RightWrist, "right_forearm")?;
                     let neck =
-                        measure_neck_opt().unwrap_or_else(|| (0.53 * shoulder_w).clamp(0.12, 0.35));
+                        measure_neck_opt().unwrap_or_else(|| (0.53 * shoulder_w).clamp(0.12, 0.30));
+                    let left_thigh = measure_pair_opt(LeftHip, LeftKnee, "left_thigh")
+                        .unwrap_or_else(|| (1.10 * shoulder_w).clamp(0.28, 0.60));
+                    let right_thigh = measure_pair_opt(RightHip, RightKnee, "right_thigh")
+                        .unwrap_or_else(|| (1.10 * shoulder_w).clamp(0.28, 0.60));
+                    let left_shin = measure_pair_opt(LeftKnee, LeftAnkle, "left_shin")
+                        .unwrap_or_else(|| (1.05 * shoulder_w).clamp(0.28, 0.58));
+                    let right_shin = measure_pair_opt(RightKnee, RightAnkle, "right_shin")
+                        .unwrap_or_else(|| (1.05 * shoulder_w).clamp(0.28, 0.58));
+                    let pelvis_width = measure_pair_opt(LeftHip, RightHip, "pelvis_width")
+                        .unwrap_or_else(|| (0.63 * shoulder_w).clamp(0.16, 0.45));
+                    let spine = measure_mid_to_mid_opt(
+                        LeftHip,
+                        RightHip,
+                        LeftShoulder,
+                        RightShoulder,
+                        "spine",
+                    )
+                    .unwrap_or_else(|| (1.35 * shoulder_w).clamp(0.32, 0.72));
 
                     SegmentLengths {
-                        pelvis_width: (0.63 * shoulder_w).clamp(0.14, 0.45),
-                        spine: (1.35 * shoulder_w).clamp(0.30, 0.80),
+                        pelvis_width,
+                        spine,
                         shoulder_width: shoulder_w,
                         left_upper_arm,
                         right_upper_arm,
                         left_forearm,
                         right_forearm,
-                        left_thigh: (1.10 * shoulder_w).clamp(0.25, 0.65),
-                        right_thigh: (1.10 * shoulder_w).clamp(0.25, 0.65),
-                        left_shin: (1.05 * shoulder_w).clamp(0.22, 0.62),
-                        right_shin: (1.05 * shoulder_w).clamp(0.22, 0.62),
+                        left_thigh,
+                        right_thigh,
+                        left_shin,
+                        right_shin,
                         neck,
                     }
                 } else {
@@ -368,7 +446,9 @@ impl IkSolver {
             let safe_r = if r.is_finite() {
                 Landmark3D::new(r.x, r.y, r.z, r.visibility.clamp(0.0, 1.0))
             } else if let Some(prev) = &self.prev_pose {
-                prev[i]
+                // Zero visibility on NaN/Inf frame fallback so corrupted input is never
+                // treated as high-confidence live tracking.
+                Landmark3D::new(prev[i].x, prev[i].y, prev[i].z, 0.0)
             } else {
                 Landmark3D::new(0.0, 0.0, 0.0, 0.0)
             };
@@ -484,14 +564,27 @@ impl IkSolver {
                 let rs = working[RightShoulder.idx()].to_vec();
                 let raw_sh_mid = 0.5 * (ls + rs);
                 let mut spine_dir = safe_unit(raw_sh_mid - pelvis_mid, world_up);
-                let lat_angle_rad = spine_dir.x.atan2((-spine_dir.y).max(1e-6)).abs();
+                let sh_dir_init = safe_unit(ls - rs, hip_dir);
+                let frame_left_init =
+                    safe_unit(sh_dir_init - world_up * sh_dir_init.dot(&world_up), hip_dir);
+                let lat_comp = spine_dir.dot(&frame_left_init);
+                let up_comp = spine_dir.dot(&world_up).max(1e-6);
+                let lat_angle_rad = lat_comp.atan2(up_comp).abs();
                 let max_lat_rad = self.limits.trunk_lateral_tilt_max_deg.to_radians();
                 if lat_angle_rad > max_lat_rad && max_lat_rad > 0.0 {
-                    let sign_x = if spine_dir.x >= 0.0 { 1.0 } else { -1.0 };
-                    let horiz_xy = (spine_dir.x * spine_dir.x + spine_dir.y * spine_dir.y).sqrt();
-                    spine_dir.x = sign_x * horiz_xy * max_lat_rad.sin();
-                    spine_dir.y = -horiz_xy * max_lat_rad.cos();
-                    spine_dir = safe_unit(spine_dir, world_up);
+                    let fwd_init = safe_unit(
+                        frame_left_init.cross(&world_up),
+                        Vector3::new(0.0, 0.0, -1.0),
+                    );
+                    let fwd_comp = spine_dir.dot(&fwd_init);
+                    let sign_lat = if lat_comp >= 0.0 { 1.0 } else { -1.0 };
+                    let planar_len = (lat_comp * lat_comp + up_comp * up_comp).sqrt();
+                    spine_dir = safe_unit(
+                        frame_left_init * (sign_lat * planar_len * max_lat_rad.sin())
+                            + world_up * (planar_len * max_lat_rad.cos())
+                            + fwd_init * fwd_comp,
+                        world_up,
+                    );
                     clamped_joints.push("trunk_lateral_tilt".to_string());
                 }
 
@@ -523,6 +616,7 @@ impl IkSolver {
             forward: frame_forward,
         };
         let pelvis_fwd = safe_unit(hip_dir.cross(&spine_dir), frame_forward);
+        let _ = pelvis_fwd;
 
         // 3. Project neck -> nose.
         project_child(
@@ -627,7 +721,8 @@ impl IkSolver {
             LeftKnee.idx(),
             LeftAnkle.idx(),
             s.left_shin,
-            pelvis_fwd,
+            hip_dir,
+            body_frame.up,
             self.limits.knee_flexion_min_deg,
             self.limits.knee_flexion_max_deg,
         ) {
@@ -660,7 +755,8 @@ impl IkSolver {
             RightKnee.idx(),
             RightAnkle.idx(),
             s.right_shin,
-            pelvis_fwd,
+            hip_dir,
+            body_frame.up,
             self.limits.knee_flexion_min_deg,
             self.limits.knee_flexion_max_deg,
         ) {
@@ -805,13 +901,32 @@ fn compute_anatomical_angles(lm: &[Landmark3D; 33], bf: &BodyFrame) -> Anatomica
     }
 }
 
+fn segment_bounds(name: &str) -> (f64, f64) {
+    match name {
+        "pelvis_width" => (0.12, 0.48),
+        "shoulder_width" => (0.20, 0.62),
+        "spine" => (0.28, 0.78),
+        "left_upper_arm" | "right_upper_arm" => (0.16, 0.48),
+        "left_forearm" | "right_forearm" => (0.14, 0.42),
+        "left_thigh" | "right_thigh" => (0.24, 0.62),
+        "left_shin" | "right_shin" => (0.24, 0.60),
+        "neck" => (0.06, 0.35),
+        _ => (0.05, 1.2),
+    }
+}
+
 fn safe_unit(v: Vector3<f64>, fallback: Vector3<f64>) -> Vector3<f64> {
+    let safe_fb = if fallback.iter().all(|c| c.is_finite()) && fallback.norm() >= MIN_VECTOR_NORM {
+        fallback.normalize()
+    } else {
+        Vector3::new(0.0, -1.0, 0.0)
+    };
     if !v.iter().all(|c| c.is_finite()) {
-        return fallback.normalize();
+        return safe_fb;
     }
     let n = v.norm();
     if n < MIN_VECTOR_NORM {
-        fallback.normalize()
+        safe_fb
     } else {
         v / n
     }
@@ -872,8 +987,10 @@ fn solve_limb_fabrik(
     pose[end_idx] = Landmark3D::from_vec(end, pose[end_idx].visibility);
 }
 
-/// Signed knee hinge constraint: knee flexes strictly posteriorly (`-pelvis_fwd`).
-/// Anterior bending (`distal_dir` pointing toward `+pelvis_fwd` relative to femur) is clamped to `0°`.
+/// Signed knee hinge constraint: knee flexes strictly posteriorly (`-ant_dir`).
+/// Uses `through_dir × hip_dir` (singularity-free across 0°–180° hip flexion, including
+/// low-chair seated poses where Gram-Schmidt of `pelvis_fwd` flips 180°!).
+/// Anterior bending (`distal_dir` pointing toward `+ant_dir` relative to femur) is clamped to `0°`.
 #[allow(clippy::too_many_arguments)]
 fn clamp_knee_hinge(
     pose: &mut [Landmark3D; 33],
@@ -881,7 +998,8 @@ fn clamp_knee_hinge(
     knee_idx: usize,
     ankle_idx: usize,
     shin_len: f64,
-    pelvis_fwd: Vector3<f64>,
+    hip_dir: Vector3<f64>,
+    body_up: Vector3<f64>,
     min_flex_deg: f64,
     max_flex_deg: f64,
 ) -> bool {
@@ -894,9 +1012,10 @@ fn clamp_knee_hinge(
     let cos_flex = through_dir.dot(&distal_dir).clamp(-1.0, 1.0);
     let flex_deg = cos_flex.acos().to_degrees();
 
-    // Anterior direction perpendicular to the femur axis.
-    let ant_raw = pelvis_fwd - through_dir * pelvis_fwd.dot(&through_dir);
-    let ant_dir = safe_unit(ant_raw, Vector3::new(0.0, 0.0, -1.0));
+    // MediaPipe Y-down: hip_dir points left (+X), standing through_dir is +Y.
+    // `through_dir × hip_dir` = (0,1,0) × (1,0,0) = (0,0,-1) = anterior.
+    // Seated horizontal femur (0,0,-1) × (1,0,0) = (0,-1,0) = superior/anterior patella.
+    let ant_dir = safe_unit(through_dir.cross(&hip_dir), body_up);
     let ant_component = distal_dir.dot(&ant_dir);
 
     // Hyperextension check: distal shin bends anteriorly (> 2 deg tolerance).
@@ -1207,6 +1326,64 @@ mod tests {
         assert!(solved_pelvis_mid.x.abs() < 1e-6);
         assert!((solved_pelvis_mid.y - (solved_sh_mid.y + segs.spine)).abs() < 1e-6);
         assert!(res.body_frame_confidence > 0.4);
+    }
+
+    #[test]
+    fn test_seated_low_chair_knee_does_not_snap_to_straight() {
+        use PoseLandmarkId::*;
+        let mut solver = IkSolver::default();
+        let base = neutral_skeleton();
+        solver.calibrate(&[base]).unwrap();
+
+        // Low-chair seated pose: hip flexed 100° (thigh tilts slightly upward toward -Z/-Y),
+        // shin hangs straight down (+Y), so true knee flexion is ~100° (NOT hyperextension!).
+        let mut seated = base;
+        let hip_y = 0.0;
+        let thigh_angle = 10.0_f64.to_radians(); // 10 deg above horizontal
+        let knee_l = Vector3::new(
+            0.12,
+            hip_y - 0.43 * thigh_angle.sin(),
+            -0.43 * thigh_angle.cos(),
+        );
+        let ankle_l = knee_l + Vector3::new(0.0, 0.41, 0.0);
+        let knee_r = Vector3::new(
+            -0.12,
+            hip_y - 0.43 * thigh_angle.sin(),
+            -0.43 * thigh_angle.cos(),
+        );
+        let ankle_r = knee_r + Vector3::new(0.0, 0.41, 0.0);
+        seated[LeftKnee.idx()] = Landmark3D::from_vec(knee_l, 0.99);
+        seated[LeftAnkle.idx()] = Landmark3D::from_vec(ankle_l, 0.99);
+        seated[RightKnee.idx()] = Landmark3D::from_vec(knee_r, 0.99);
+        seated[RightAnkle.idx()] = Landmark3D::from_vec(ankle_r, 0.99);
+
+        let res = solver.solve(&seated);
+        assert!(
+            !res.clamped_joints.contains(&"left_knee".to_string()),
+            "seated knee falsely clamped as hyperextension: {:?}",
+            res.clamped_joints
+        );
+        assert!(
+            res.joint_angles.left_knee_flexion_deg > 85.0
+                && res.joint_angles.left_knee_flexion_deg < 115.0,
+            "expected ~100 deg flexion, got {}",
+            res.joint_angles.left_knee_flexion_deg
+        );
+    }
+
+    #[test]
+    fn test_nan_landmark_fallback_zeros_visibility() {
+        use PoseLandmarkId::*;
+        let mut solver = IkSolver::default();
+        let base = neutral_skeleton();
+        solver.calibrate(&[base]).unwrap();
+        let _ = solver.solve(&base);
+
+        let mut bad = base;
+        bad[LeftWrist.idx()].x = f64::NAN;
+        let res = solver.solve(&bad);
+        assert_eq!(res.landmarks[LeftWrist.idx()].visibility, 0.0);
+        assert!(res.landmarks[LeftWrist.idx()].is_finite());
     }
 
     proptest! {

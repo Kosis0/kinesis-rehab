@@ -64,10 +64,10 @@ export function TenFootHudOverlay({
       {/* Top Peripheral Zone */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-          <span className="stage-glass inline-flex min-h-11 items-center rounded-full px-4 font-mono text-xs font-bold tracking-wider uppercase">
+          <span className="stage-glass inline-flex min-h-11 items-center rounded-[12px] px-4 font-mono text-xs font-bold tracking-wider uppercase">
             {statusLabel}
           </span>
-          <span className="stage-glass hidden min-h-11 items-center rounded-full px-4 text-sm font-semibold sm:inline-flex">
+          <span className="stage-glass hidden min-h-11 items-center rounded-[12px] px-4 text-sm font-bold sm:inline-flex">
             {protocolName}
           </span>
         </div>

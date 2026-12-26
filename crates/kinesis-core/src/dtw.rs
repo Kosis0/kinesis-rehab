@@ -69,8 +69,11 @@ pub fn resample_normalized(series: &[f64], n: usize) -> Vec<f64> {
 pub fn sakoe_chiba_dtw(a: &[f64], b: &[f64], window: usize) -> f64 {
     let n = a.len();
     let m = b.len();
-    if n == 0 || m == 0 {
+    if n == 0 && m == 0 {
         return 0.0;
+    }
+    if n == 0 || m == 0 {
+        return 1.0;
     }
     let w = window.max(n.abs_diff(m));
     let mut prev = vec![f64::INFINITY; m + 1];
@@ -157,25 +160,56 @@ pub fn analyze_trajectory(
         };
     }
 
-    // 1. DTW shape similarity against reference trajectory.
+    // 1. DTW shape similarity against reference trajectory (time-based resampling).
     let (dtw_distance, quality_score_0_100) = if !reference_curve.is_empty() {
-        let resampled = resample_normalized(ang, reference_curve.len());
-        let win = (reference_curve.len() / 6).max(4);
+        let m = reference_curve.len();
+        let t0 = ts[0];
+        let t1 = ts[len - 1];
+        let mut time_angles = Vec::with_capacity(m);
+        if t1 > t0 + 1e-6 && m > 1 {
+            let mut j = 0usize;
+            for i in 0..m {
+                let target_t = t0 + (i as f64 / (m - 1) as f64) * (t1 - t0);
+                while j + 1 < len && ts[j + 1] < target_t {
+                    j += 1;
+                }
+                let next = (j + 1).min(len - 1);
+                let dt = ts[next] - ts[j];
+                let frac = if dt > 1e-6 {
+                    ((target_t - ts[j]) / dt).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let a0 = if ang[j].is_finite() { ang[j] } else { min_ang };
+                let a1 = if ang[next].is_finite() { ang[next] } else { a0 };
+                time_angles.push(a0 + (a1 - a0) * frac);
+            }
+        }
+        let resampled = if time_angles.len() == m {
+            resample_normalized(&time_angles, m)
+        } else {
+            resample_normalized(ang, m)
+        };
+        let win = (m / 6).max(4);
         let d = sakoe_chiba_dtw(&resampled, reference_curve, win);
         let score = (100.0 * (-4.5 * d).exp()).clamp(0.0, 100.0);
         (d, score)
     } else {
-        (0.0, 100.0)
+        (1.0, 0.0)
     };
 
     // 2. Phase boundaries around the 90% ROM plateau (separates concentric, hold, eccentric).
     let plateau_floor = peak_ang - rom * 0.10;
     let mut hold_start_idx = peak_idx;
-    while hold_start_idx > 0 && ang[hold_start_idx - 1] >= plateau_floor {
+    while hold_start_idx > 0
+        && (!ang[hold_start_idx - 1].is_finite() || ang[hold_start_idx - 1] >= plateau_floor)
+    {
         hold_start_idx -= 1;
     }
     let mut hold_end_idx = peak_idx;
-    while hold_end_idx + 1 < len && ang[hold_end_idx + 1] >= plateau_floor {
+    while hold_end_idx + 1 < len
+        && (!ang[hold_end_idx + 1].is_finite() || ang[hold_end_idx + 1] >= plateau_floor)
+    {
         hold_end_idx += 1;
     }
 

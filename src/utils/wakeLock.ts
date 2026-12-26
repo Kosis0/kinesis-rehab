@@ -20,6 +20,7 @@ export class WorkoutWakeLock {
   private sentinel: WakeLockSentinelLike | null = null;
   private wanted = false;
   private listening = false;
+  private requestGen = 0;
 
   private readonly onVisibilityChange = () => {
     if (!this.wanted || typeof document === 'undefined') return;
@@ -32,9 +33,10 @@ export class WorkoutWakeLock {
     if (typeof navigator === 'undefined') return false;
     const api = (navigator as NavigatorWithWakeLock).wakeLock;
     if (!api || typeof api.request !== 'function') return false;
+    const gen = ++this.requestGen;
     try {
       const next = await api.request('screen');
-      if (!this.wanted) {
+      if (!this.wanted || gen !== this.requestGen) {
         await next.release().catch(() => {});
         return false;
       }
@@ -60,6 +62,7 @@ export class WorkoutWakeLock {
 
   async release(): Promise<void> {
     this.wanted = false;
+    this.requestGen += 1;
     if (this.listening && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
       this.listening = false;

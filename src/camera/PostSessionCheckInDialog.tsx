@@ -29,6 +29,14 @@ export interface PostSessionCheckInDialogProps {
 const PAIN_LEVELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 const RPE_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 
+function localDateIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function PostSessionCheckInDialog({
   open,
   protocol,
@@ -79,7 +87,7 @@ export function PostSessionCheckInDialog({
 
   const handleSave = () => {
     const latestStore = loadClinicalStore();
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = localDateIso();
     const session: StoredSession = {
       id: `sess-${Date.now()}`,
       dateIso: todayIso,
@@ -117,7 +125,7 @@ export function PostSessionCheckInDialog({
       usingSampleData: false,
     });
 
-    void syncSessionToVault(latestStore.activeProfileId, session, reps);
+    void syncSessionToVault(latestStore.vaultProfileId ?? latestStore.activeProfileId, session, reps);
 
     onSaved(decision);
     onClose();
@@ -141,13 +149,16 @@ export function PostSessionCheckInDialog({
         if (e.target !== dialogRef.current) return;
         onClose();
       }}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
       className="kinesis-dialog studio-card m-auto w-[min(95vw,560px)] max-h-[90vh] overflow-y-auto rounded-2xl p-6 text-[var(--ink-primary)]"
     >
       <div className="flex items-start justify-between gap-3 border-b border-[var(--border-hairline)] pb-3.5">
         <div>
-          <h1 id={titleId} className="text-lg font-semibold tracking-[-0.02em]">
+          <h2 id={titleId} className="text-lg font-semibold tracking-[-0.02em]">
             Post-Session Symptom Check-In
-          </h1>
+          </h2>
           <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
             {protocol.meta.name} · {repCount} reps logged · Silbernagel adaptive dosing
           </p>

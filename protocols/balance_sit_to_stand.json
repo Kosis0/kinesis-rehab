@@ -7,13 +7,13 @@
   "modality": "balance",
   "required_plane": "sagittal",
   "coding": {
-    "loinc": "89389-1",
-    "snomed_body_site": "36701003",
+    "loinc": "89393-3",
+    "snomed_body_site": "72696002",
     "ucum_unit": "deg"
   },
   "mdc95": 5,
   "recommended_proms": [
-    "KOOS_JR",
+    "KOOS-JR",
     "PSFS"
   ],
   "primary_joint": {

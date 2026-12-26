@@ -175,12 +175,13 @@ describe('vaultBridge', () => {
     );
     const rxJson = JSON.stringify(signed);
 
-    // Browser verification fallback
+    // Browser verification fallback: never marks untrusted browser Rx as clinician-trusted.
     setTauriWindow(false);
     const browserImport = await importSignedPrescription(null, rxJson, false);
     expect(browserImport.ok).toBe(true);
-    expect(browserImport.fingerprint).toMatch(/^[0-9a-f]{64}$/);
-    expect((await exportEncryptedVaultBackup('supersecret')).ok).toBe(false);
+    expect(browserImport.clinicianTrusted).toBe(false);
+    expect(browserImport.fingerprint).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+    expect((await exportEncryptedVaultBackup('short11char')).ok).toBe(false);
 
     // Tauri hydration + security commands
     setTauriWindow(true);
@@ -207,6 +208,8 @@ describe('vaultBridge', () => {
               device_tier: 'lite',
             },
           ];
+        case 'list_proms':
+          return [];
         case 'list_prescriptions':
           return [
             {

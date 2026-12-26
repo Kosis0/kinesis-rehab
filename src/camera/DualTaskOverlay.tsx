@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { computeDualTaskCost } from '../clinical/clinicalLogic';
 
 type DualTaskKind = 'stroop' | 'math';
@@ -95,14 +95,49 @@ export function DualTaskOverlay({ active, currentRepCount, onClose }: DualTaskOv
   const [total, setTotal] = useState(0);
   const [avgRtMs, setAvgRtMs] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<'ok' | 'miss' | null>(null);
-  const [singleTaskBaselineReps] = useState(() => Math.max(4, currentRepCount || 6));
+  const [singleTaskBaselineReps, setSingleTaskBaselineReps] = useState(() =>
+    Math.max(4, currentRepCount || 6),
+  );
+  const advanceTimerRef = useRef<number | null>(null);
+  const answeringRef = useRef(false);
 
   const nextPrompt = useCallback((nextKind: DualTaskKind) => {
     setPrompt(nextKind === 'stroop' ? makeStroopPrompt() : makeMathPrompt());
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (advanceTimerRef.current !== null) {
+        window.clearTimeout(advanceTimerRef.current);
+        advanceTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!active) {
+      if (advanceTimerRef.current !== null) {
+        window.clearTimeout(advanceTimerRef.current);
+        advanceTimerRef.current = null;
+      }
+      answeringRef.current = false;
+      return;
+    }
+    setCorrect(0);
+    setTotal(0);
+    setAvgRtMs(null);
+    setFeedback(null);
+    setSingleTaskBaselineReps(Math.max(4, currentRepCount || 6));
+    answeringRef.current = false;
+    nextPrompt(kind);
+    // Reset only when reopened; avoid resetting mid-task on rep count or kind change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+
   const handleAnswer = useCallback(
     (idx: number) => {
+      if (answeringRef.current) return;
+      answeringRef.current = true;
       const rt = Math.max(120, Math.round(performance.now() - prompt.issuedAtMs));
       const isRight = idx === prompt.correctIdx;
       setTotal((t) => {
@@ -114,7 +149,12 @@ export function DualTaskOverlay({ active, currentRepCount, onClose }: DualTaskOv
       });
       if (isRight) setCorrect((c) => c + 1);
       setFeedback(isRight ? 'ok' : 'miss');
-      window.setTimeout(() => {
+      if (advanceTimerRef.current !== null) {
+        window.clearTimeout(advanceTimerRef.current);
+      }
+      advanceTimerRef.current = window.setTimeout(() => {
+        advanceTimerRef.current = null;
+        answeringRef.current = false;
         setFeedback(null);
         nextPrompt(kind);
       }, 280);
@@ -178,7 +218,7 @@ export function DualTaskOverlay({ active, currentRepCount, onClose }: DualTaskOv
             <span className="tabular-nums opacity-80">{avgRtMs}ms</span>
           )}
           <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px]">
-            DTC {dtc.costPct.toFixed(0)}%
+            DTC {dtc ? `${dtc.costPct.toFixed(0)}%` : '—'}
           </span>
           <button
             type="button"

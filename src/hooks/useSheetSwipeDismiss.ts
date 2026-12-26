@@ -1,4 +1,4 @@
-import { useCallback, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 
 const DISMISS_DISTANCE_PX = 88;
 const DISMISS_VELOCITY_DISTANCE_PX = 36;
@@ -16,7 +16,7 @@ export interface SheetSwipeHandleProps {
   onPointerMove: (e: ReactPointerEvent<HTMLElement>) => void;
   onPointerUp: (e: ReactPointerEvent<HTMLElement>) => void;
   onPointerCancel: (e: ReactPointerEvent<HTMLElement>) => void;
-  style: { touchAction: 'pan-x' };
+  style: { touchAction: 'pan-x pinch-zoom' };
 }
 
 /**
@@ -43,6 +43,15 @@ export function useSheetSwipeDismiss(
   });
   const resetTimerRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const clearInlineStyles = useCallback((dialog: HTMLDialogElement | null) => {
     if (!dialog) return;
     dialog.style.transition = '';
@@ -52,6 +61,7 @@ export function useSheetSwipeDismiss(
   const onPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLElement>) => {
       if (!enabled) return;
+      if (typeof window !== 'undefined' && window.innerWidth >= 1024) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       // Ignore drags initiated directly on buttons/inputs inside the header bar
       const target = e.target as HTMLElement | null;
@@ -71,7 +81,11 @@ export function useSheetSwipeDismiss(
         startMs: performance.now(),
         lastDy: 0,
       };
-      e.currentTarget.setPointerCapture?.(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore unsupported pointer capture errors.
+      }
     },
     [dialogRef, enabled],
   );
@@ -98,7 +112,13 @@ export function useSheetSwipeDismiss(
       const state = dragRef.current;
       if (!state.active || e.pointerId !== state.pointerId) return;
       state.active = false;
-      e.currentTarget.releasePointerCapture?.(e.pointerId);
+      try {
+        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+          e.currentTarget.releasePointerCapture?.(e.pointerId);
+        }
+      } catch {
+        // Ignore already-released pointer capture errors.
+      }
 
       const dialog = dialogRef.current;
       const dy = state.lastDy;
@@ -149,7 +169,7 @@ export function useSheetSwipeDismiss(
       onPointerMove,
       onPointerUp,
       onPointerCancel,
-      style: { touchAction: 'pan-x' },
+      style: { touchAction: 'pan-x pinch-zoom' },
     },
   };
 }

@@ -37,7 +37,7 @@ function phaseLabel(phase: PreviewPhase): string {
 /**
  * Clean, 30-Day-Workout-style animated exercise preview card with muscle-group
  * focus indicator, interactive Play/Pause control, and compositor-driven tempo bar.
- * Zero network assets required and adapts automatically to all 4 WCAG 2.2 AAA themes.
+ * On-device rendered animations that adapt automatically to all 4 WCAG 2.2 AAA themes.
  */
 export function ExercisePreviewCard({
   motionKind,
@@ -75,12 +75,12 @@ export function ExercisePreviewCard({
 
   return (
     <div
-      className={`flex flex-col justify-between overflow-hidden rounded-[24px] border border-[var(--border-hairline)] bg-[var(--surface-card)] shadow-[var(--card-shadow)] ${
-        compact ? 'p-2.5' : 'p-3.5 sm:p-4'
+      className={`flex flex-col justify-between overflow-hidden rounded-[22px] border border-[var(--border-hairline)] bg-[var(--surface-card)] shadow-[var(--card-shadow)] ${
+        compact ? 'p-2.5' : 'p-3 sm:p-3.5'
       } ${className}`}
     >
       <div
-        className={`relative w-full overflow-hidden rounded-[18px] border border-[var(--border-hairline)] ${
+        className={`relative w-full overflow-hidden rounded-[16px] border border-[var(--border-hairline)] ${
           compact ? 'h-44' : 'h-56 sm:h-64'
         }`}
       >
@@ -104,7 +104,7 @@ export function ExercisePreviewCard({
             holdMs={holdMs}
             eccentricS={eccentricS}
             paused={isPaused}
-            calmMotion={false}
+            calmMotion={calmMotion}
             forcedPhase={forcedPhase}
             forcedProgress={forcedProgress}
             onPhaseChange={setLivePhase}
@@ -113,7 +113,8 @@ export function ExercisePreviewCard({
         )}
 
         {/* Top-left opaque high-contrast Muscle Focus badge */}
-        <span className="pointer-events-none absolute left-2.5 top-2.5 inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-primary)] shadow-xs">
+        <span className="pointer-events-none absolute left-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-[9px] border border-[var(--border-hairline)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-primary)] shadow-xs">
+          <span aria-hidden="true" className="h-2 w-2 rounded-full bg-[var(--accent-bright)]" />
           Focus: {focusLabel}
         </span>
 
@@ -124,7 +125,7 @@ export function ExercisePreviewCard({
             onClick={() => setIsPaused((p) => !p)}
             aria-pressed={isPaused}
             aria-label={isPaused ? `Play ${title} animation` : `Pause ${title} animation`}
-            className="btn-tactile absolute right-2.5 top-2.5 flex min-h-10 min-w-10 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-xs hover:bg-[var(--surface-well)]"
+            className="btn-tactile absolute right-2.5 top-2.5 flex min-h-10 min-w-10 items-center justify-center rounded-[10px] border border-[var(--border-strong)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-xs hover:bg-[var(--surface-well)]"
           >
             {isPaused ? (
               <svg viewBox="0 0 20 20" className="h-4 w-4 translate-x-[1px]" fill="none" aria-hidden="true">
@@ -140,28 +141,50 @@ export function ExercisePreviewCard({
         )}
       </div>
 
-      {/* Live tempo progress bar & concise phase readout */}
+      {/* Machined 3-segment Swiss tempo bar (Lift · Hold · Lower) + live readout */}
       <div className="mt-2.5 space-y-2 px-1">
         <div
           aria-hidden="true"
-          className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-well)]"
+          className="grid grid-cols-[1.2fr_0.75fr_1.2fr] gap-1"
         >
-          <div
-            ref={progressBarRef}
-            className="h-full w-full origin-left rounded-full bg-[var(--accent-bright)]"
-            style={{
-              transform: isControlled
-                ? `scaleX(${Math.max(0.04, Math.min(1, forcedProgress ?? 0)).toFixed(3)})`
-                : 'scaleX(0.35)',
-            }}
-          />
+          {([
+            { id: 'ascending', label: 'Lift' },
+            { id: 'holding', label: 'Hold' },
+            { id: 'descending', label: 'Lower' },
+          ] as const).map((seg) => {
+            const isCurrent = !isPaused && activePhase === seg.id;
+            const isDone =
+              !isPaused &&
+              ((seg.id === 'ascending' && (activePhase === 'holding' || activePhase === 'descending')) ||
+                (seg.id === 'holding' && activePhase === 'descending'));
+            return (
+              <div
+                key={seg.id}
+                className="relative h-1.5 overflow-hidden rounded-full bg-[var(--surface-well)]"
+              >
+                {isCurrent ? (
+                  <div
+                    ref={progressBarRef}
+                    className="h-full w-full origin-left rounded-full bg-[var(--accent-bright)]"
+                    style={{
+                      transform: isControlled
+                        ? `scaleX(${Math.max(0.06, Math.min(1, forcedProgress ?? 0)).toFixed(3)})`
+                        : 'scaleX(0.35)',
+                    }}
+                  />
+                ) : isDone ? (
+                  <div className="h-full w-full rounded-full bg-[var(--accent)]" />
+                ) : null}
+              </div>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-bold text-[var(--accent-ink)]">
             {isPaused && !isControlled ? 'Paused pose' : phaseLabel(activePhase)}
           </span>
-          <span className="tabular-nums font-mono text-[11px] font-medium text-[var(--ink-secondary)]">
+          <span className="tabular-nums font-mono text-[11px] font-semibold text-[var(--ink-secondary)]">
             {concentricS.toFixed(1)}s lift · {holdS.toFixed(1)}s hold · {eccentricS.toFixed(1)}s lower
           </span>
         </div>

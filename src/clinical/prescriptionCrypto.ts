@@ -67,12 +67,26 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-function bytesToHex(bytes: Uint8Array): string {
+function formatFingerprint(bytes: Uint8Array): string {
+  // Matches Rust `compute_key_fingerprint`: first 8 bytes of SHA-256 as uppercase XXXX-XXXX-XXXX-XXXX.
   let hex = '';
-  for (let i = 0; i < bytes.length; i++) {
-    hex += bytes[i]!.toString(16).padStart(2, '0');
+  for (let i = 0; i < Math.min(8, bytes.length); i++) {
+    hex += bytes[i]!.toString(16).padStart(2, '0').toUpperCase();
   }
-  return hex;
+  return hex.match(/.{1,4}/g)?.join('-') ?? hex;
+}
+
+function parseRfc3339Ms(iso: string): number | null {
+  if (typeof iso !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i.test(iso)) {
+    return null;
+  }
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function canonicalDeg(val: number): number {
+  const rounded = Math.round(val * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -89,12 +103,20 @@ export function validatePrescriptionStructure(rx: UnsignedPrescription): string 
   if (rx.schema_version !== 1) {
     return `Unsupported prescription schema version: ${String(rx.schema_version)}`;
   }
+  if (!rx.clinician_label.trim() || !rx.patient_alias.trim()) {
+    return 'Prescription must include clinician label and patient alias.';
+  }
   if (!Array.isArray(rx.items) || rx.items.length === 0) {
     return 'Prescription contains no exercise items.';
   }
+  const issuedMs = parseRfc3339Ms(rx.issued_at_iso);
+  if (issuedMs === null) {
+    return 'Invalid issued_at_iso timestamp (RFC 3339 UTC required).';
+  }
   if (rx.expires_at_iso !== null) {
-    if (!rx.expires_at_iso || rx.expires_at_iso < rx.issued_at_iso) {
-      return 'Invalid expiry timestamp (must be >= issued_at_iso).';
+    const expMs = parseRfc3339Ms(rx.expires_at_iso);
+    if (expMs === null || expMs < issuedMs) {
+      return 'Invalid expiry timestamp (must be valid RFC 3339 and >= issued_at_iso).';
     }
   }
   for (const item of rx.items) {
@@ -103,11 +125,17 @@ export function validatePrescriptionStructure(rx: UnsignedPrescription): string 
       !Number.isFinite(item.target_rom_deg) ||
       !Number.isFinite(item.clinician_ceiling_deg) ||
       item.target_rom_deg < 0 ||
+      item.clinician_ceiling_deg > 180 ||
       item.clinician_ceiling_deg < item.target_rom_deg ||
       !Number.isInteger(item.sets) ||
       item.sets <= 0 ||
+      item.sets > 20 ||
       !Number.isInteger(item.reps_per_set) ||
       item.reps_per_set <= 0 ||
+      item.reps_per_set > 100 ||
+      !Number.isInteger(item.hold_ms) ||
+      item.hold_ms < 0 ||
+      item.hold_ms > 0xffffffff ||
       !Number.isInteger(item.days_per_week) ||
       item.days_per_week < 1 ||
       item.days_per_week > 7
@@ -127,8 +155,8 @@ export function canonicalUnsignedPrescriptionBytes(rx: UnsignedPrescription): Ui
     patient_alias: rx.patient_alias,
     items: rx.items.map((item) => ({
       protocol_id: item.protocol_id,
-      target_rom_deg: item.target_rom_deg,
-      clinician_ceiling_deg: item.clinician_ceiling_deg,
+      target_rom_deg: canonicalDeg(item.target_rom_deg),
+      clinician_ceiling_deg: canonicalDeg(item.clinician_ceiling_deg),
       sets: item.sets,
       reps_per_set: item.reps_per_set,
       hold_ms: item.hold_ms,
@@ -170,8 +198,11 @@ export async function computeKeyFingerprint(publicKeyB64: string): Promise<strin
     throw new Error('Web Crypto SubtleCrypto is unavailable in this runtime.');
   }
   const rawPub = base64ToBytes(publicKeyB64);
+  if (rawPub.length !== 32) {
+    throw new Error('Invalid Ed25519 public key byte length.');
+  }
   const digest = await globalThis.crypto.subtle.digest('SHA-256', toArrayBuffer(rawPub));
-  return bytesToHex(new Uint8Array(digest));
+  return formatFingerprint(new Uint8Array(digest));
 }
 
 export async function signPrescription(
@@ -204,7 +235,9 @@ export async function verifyPrescription(
     return { valid: false, expired: false, fingerprint: '', reason: structError };
   }
 
-  const expired = rx.expires_at_iso !== null && rx.expires_at_iso <= nowIso;
+  const nowMs = parseRfc3339Ms(nowIso);
+  const expMs = rx.expires_at_iso !== null ? parseRfc3339Ms(rx.expires_at_iso) : null;
+  const expired = rx.expires_at_iso !== null && (expMs === null || nowMs === null || expMs <= nowMs);
   if (!rx.ed25519_public_key_b64 || !rx.signature_b64) {
     return {
       valid: false,

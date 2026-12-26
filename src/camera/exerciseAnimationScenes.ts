@@ -252,7 +252,48 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
+const backdropCache = new Map<string, HTMLCanvasElement | OffscreenCanvas>();
+
 function drawStudioBackdrop(
+  ctx: CanvasRenderingContext2D,
+  p: ScenePalette,
+  floorY: number,
+  matCx: number,
+  matRx: number,
+  showMat: boolean,
+): void {
+  const key = `${p.backdropTop}|${p.backdropBottom}|${floorY}|${matCx}|${matRx}|${showMat ? 1 : 0}`;
+  let cached = backdropCache.get(key);
+  if (!cached) {
+    let surface: HTMLCanvasElement | OffscreenCanvas | null = null;
+    if (typeof OffscreenCanvas !== 'undefined') {
+      surface = new OffscreenCanvas(LOGICAL_W, LOGICAL_H);
+    } else if (typeof document !== 'undefined') {
+      const el = document.createElement('canvas');
+      el.width = LOGICAL_W;
+      el.height = LOGICAL_H;
+      surface = el;
+    }
+    if (surface) {
+      const bctx = surface.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+      if (bctx) {
+        drawStudioBackdropDirect(bctx as CanvasRenderingContext2D, p, floorY, matCx, matRx, showMat);
+        if (backdropCache.size >= 24) {
+          backdropCache.clear();
+        }
+        backdropCache.set(key, surface);
+        cached = surface;
+      }
+    }
+  }
+  if (cached) {
+    ctx.drawImage(cached as CanvasImageSource, 0, 0, LOGICAL_W, LOGICAL_H);
+    return;
+  }
+  drawStudioBackdropDirect(ctx, p, floorY, matCx, matRx, showMat);
+}
+
+function drawStudioBackdropDirect(
   ctx: CanvasRenderingContext2D,
   p: ScenePalette,
   floorY: number,
@@ -267,37 +308,73 @@ function drawStudioBackdrop(
   ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
 
   // Soft studio spotlight halo behind character
-  const spot = ctx.createRadialGradient(matCx, floorY - 108, 12, matCx, floorY - 96, 175);
+  const spot = ctx.createRadialGradient(matCx, floorY - 110, 14, matCx, floorY - 96, 184);
   spot.addColorStop(0, p.studioGlow);
+  spot.addColorStop(0.55, 'rgba(13, 148, 136, 0.03)');
   spot.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = spot;
   ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
 
-  // Crisp studio horizon line
+  // Subtle architectural vertical calibration lines (Swiss biomechanics studio)
   ctx.save();
   ctx.strokeStyle = p.horizonLine;
+  ctx.lineWidth = 0.85;
+  ctx.globalAlpha = 0.42;
+  for (let gx = 48; gx < LOGICAL_W - 24; gx += 44) {
+    ctx.beginPath();
+    ctx.moveTo(gx, 18);
+    ctx.lineTo(gx, floorY - 1);
+    ctx.stroke();
+  }
+
+  // Crisp studio horizon line + graduated floor scale ticks
+  ctx.globalAlpha = 1;
   ctx.lineWidth = 1.25;
   ctx.beginPath();
-  ctx.moveTo(22, floorY);
-  ctx.lineTo(LOGICAL_W - 22, floorY);
+  ctx.moveTo(20, floorY);
+  ctx.lineTo(LOGICAL_W - 20, floorY);
   ctx.stroke();
 
+  ctx.lineWidth = 1;
+  for (let tx = 28; tx <= LOGICAL_W - 28; tx += 16) {
+    const isMajor = (tx - 28) % 64 === 0;
+    ctx.globalAlpha = isMajor ? 0.55 : 0.25;
+    ctx.beginPath();
+    ctx.moveTo(tx, floorY);
+    ctx.lineTo(tx, floorY + (isMajor ? 6 : 3.5));
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
   if (showMat) {
-    // Perspective studio exercise mat
+    // Grounded perspective mat rim shadow
+    ctx.beginPath();
+    ctx.ellipse(matCx, floorY + 4.5, matRx + 2, 12.2, 0, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(${p.shadowRgb}, 0.14)`;
+    ctx.fill();
+
+    // Recessed studio exercise mat
     ctx.beginPath();
     ctx.ellipse(matCx, floorY + 2, matRx, 11, 0, 0, Math.PI * 2);
     ctx.fillStyle = p.matFill;
     ctx.fill();
     ctx.strokeStyle = p.matEdge;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    // Inner subtle mat rim for 3D grounding
+    // Inner bevel & center alignment crossmark
     ctx.beginPath();
-    ctx.ellipse(matCx, floorY + 1.5, matRx - 10, 7.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(matCx, floorY + 1.5, matRx - 11, 7.2, 0, 0, Math.PI * 2);
     ctx.strokeStyle = p.matEdge;
-    ctx.lineWidth = 0.8;
-    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 0.85;
+    ctx.globalAlpha = 0.58;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(matCx - 7, floorY + 1.5);
+    ctx.lineTo(matCx + 7, floorY + 1.5);
+    ctx.moveTo(matCx, floorY - 2);
+    ctx.lineTo(matCx, floorY + 5);
     ctx.stroke();
   }
   ctx.restore();
@@ -414,7 +491,8 @@ function drawShadedLimb(
 }
 
 /**
- * Glowing anatomical muscle activation patch (signature 30-Day-Workout clarity).
+ * Layered anatomical muscle activation patch with delicate muscle-fiber striations
+ * so engaged muscles read clearly with studio biomechanics illustration craft.
  */
 function drawMuscleHighlight(
   ctx: CanvasRenderingContext2D,
@@ -427,22 +505,34 @@ function drawMuscleHighlight(
   p: ScenePalette,
 ): void {
   const clamped = Math.max(0, Math.min(1, intensity01));
-  const alpha = 0.24 + clamped * 0.54;
+  const alpha = 0.24 + clamped * 0.56;
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(angleRad);
   ctx.scale(1, ry / Math.max(1, rx));
 
-  const grad = ctx.createRadialGradient(0, 0, rx * 0.12, 0, 0, rx * 1.15);
+  const grad = ctx.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx * 1.18);
   grad.addColorStop(0, p.muscleCore);
-  grad.addColorStop(0.45, p.muscleHex);
+  grad.addColorStop(0.42, p.muscleHex);
   grad.addColorStop(1, 'rgba(249, 115, 22, 0)');
 
   ctx.globalAlpha = alpha;
   ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.arc(0, 0, rx * 1.15, 0, Math.PI * 2);
+  ctx.arc(0, 0, rx * 1.18, 0, Math.PI * 2);
   ctx.fill();
+
+  // Delicate aligned muscle-fiber striation lines
+  ctx.strokeStyle = p.muscleCore;
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 1.1;
+  ctx.globalAlpha = 0.2 + clamped * 0.42;
+  for (const offset of [-0.36, 0, 0.36]) {
+    ctx.beginPath();
+    ctx.moveTo(offset * rx * 0.9, -rx * 0.62);
+    ctx.quadraticCurveTo(offset * rx * 1.25, 0, offset * rx * 0.9, rx * 0.62);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -455,18 +545,44 @@ function drawTargetRing(
   radius = 10,
 ): void {
   ctx.save();
+  // Soft ambient halo
   ctx.beginPath();
-  ctx.arc(cx, cy, isHold ? radius * 2.1 : radius * 1.45, 0, Math.PI * 2);
-  ctx.fillStyle = isHold ? p.targetHalo : 'rgba(13, 148, 136, 0.14)';
+  ctx.arc(cx, cy, isHold ? radius * 2.35 : radius * 1.5, 0, Math.PI * 2);
+  ctx.fillStyle = isHold ? p.targetHalo : 'rgba(13, 148, 136, 0.12)';
   ctx.fill();
+
+  // Machined concentric lock ring when holding at target
+  if (isHold) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * 1.62, 0, Math.PI * 2);
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = p.targetHold;
+    ctx.globalAlpha = 0.65;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
 
   ctx.beginPath();
   ctx.arc(cx, cy, isHold ? radius * 1.08 : radius, 0, Math.PI * 2);
-  ctx.fillStyle = isHold ? p.targetHold : 'rgba(255,255,255,0.14)';
+  ctx.fillStyle = isHold ? p.targetHold : 'rgba(255,255,255,0.12)';
   ctx.fill();
-  ctx.lineWidth = isHold ? 2.8 : 2.2;
+  ctx.lineWidth = isHold ? 2.6 : 2.1;
   ctx.strokeStyle = isHold ? p.targetHold : p.targetIdle;
   ctx.stroke();
+
+  // Precision crosshair ticks on outer reticle rim
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = isHold ? p.targetHold : p.targetIdle;
+  ctx.globalAlpha = 0.85;
+  const rInner = radius * (isHold ? 1.12 : 1.05);
+  const rOuter = radius * (isHold ? 1.42 : 1.32);
+  for (const ang of [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ang) * rInner, cy + Math.sin(ang) * rInner);
+    ctx.lineTo(cx + Math.cos(ang) * rOuter, cy + Math.sin(ang) * rOuter);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
 
   ctx.beginPath();
   ctx.arc(cx, cy, isHold ? 3.5 : 2.8, 0, Math.PI * 2);
@@ -508,7 +624,9 @@ function drawDirectionalChevron(
 }
 
 /**
- * Curved trajectory lane where 0° = straight down, +90° = right.
+ * Machined Swiss optical goniometer arc where 0° = straight down, +90° = right.
+ * Draws a translucent swept-angle fan, outer calibrated protractor ticks,
+ * start anchor, glowing live comet tip, and target lock reticle.
  */
 function drawMotionArc(
   ctx: CanvasRenderingContext2D,
@@ -529,23 +647,86 @@ function drawMotionArc(
   const anticlockwise = goalDeg >= startDeg;
 
   ctx.save();
+
+  // Translucent swept-angle goniometer sector fan (live excursion feedback)
+  if (frac > 0.03) {
+    const fanGrad = ctx.createRadialGradient(cx, cy, radius * 0.18, cx, cy, radius);
+    fanGrad.addColorStop(0, 'rgba(13, 148, 136, 0.02)');
+    fanGrad.addColorStop(1, p.targetHalo);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, radius - 1.5, aStart, aCur, anticlockwise);
+    ctx.closePath();
+    ctx.fillStyle = fanGrad;
+    ctx.globalAlpha = phase === 'holding' ? 0.56 : 0.36;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  // Calibrated outer protractor graduation ticks
+  const span = Math.abs(goalDeg - startDeg);
+  const tickCount = Math.max(7, Math.min(19, Math.round(span / 8) + 1));
+  for (let i = 0; i < tickCount; i += 1) {
+    const u = i / (tickCount - 1);
+    const tDeg = startDeg + u * (goalDeg - startDeg);
+    const tRad = degToRad(tDeg);
+    const isMajor = i === 0 || i === tickCount - 1 || i % 3 === 0;
+    const isActive = u <= frac + 0.01;
+    const rIn = radius + 4;
+    const rOut = radius + (isMajor ? 10.5 : 7.5);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.sin(tRad) * rIn, cy + Math.cos(tRad) * rIn);
+    ctx.lineTo(cx + Math.sin(tRad) * rOut, cy + Math.cos(tRad) * rOut);
+    ctx.strokeStyle = isActive ? p.progressColor : p.trackColor;
+    ctx.lineWidth = isMajor ? 2.1 : 1.3;
+    ctx.lineCap = 'round';
+    ctx.globalAlpha = isActive ? 0.92 : 0.55;
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
   // Translucent lane guide
-  ctx.setLineDash([5, 7]);
+  ctx.setLineDash([4, 6]);
   ctx.lineCap = 'round';
-  ctx.lineWidth = 2.8;
+  ctx.lineWidth = 2.4;
   ctx.strokeStyle = p.trackColor;
   ctx.beginPath();
   ctx.arc(cx, cy, radius, aStart, aGoal, anticlockwise);
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Filled live progress arc
+  // Start anchor dot
+  const sRad = degToRad(startDeg);
+  ctx.beginPath();
+  ctx.arc(cx + Math.sin(sRad) * radius, cy + Math.cos(sRad) * radius, 3.2, 0, Math.PI * 2);
+  ctx.fillStyle = p.trackColor;
+  ctx.fill();
+
+  // Filled dual-stroke live progress arc + glowing comet point
   if (frac > 0.03) {
-    ctx.lineWidth = 3.8;
-    ctx.strokeStyle = p.progressColor;
-    ctx.globalAlpha = 0.85;
+    ctx.lineWidth = 6.2;
+    ctx.strokeStyle = p.targetHalo;
+    ctx.globalAlpha = 0.55;
     ctx.beginPath();
     ctx.arc(cx, cy, radius, aStart, aCur, anticlockwise);
+    ctx.stroke();
+
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = p.progressColor;
+    ctx.globalAlpha = 0.95;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, aStart, aCur, anticlockwise);
+    ctx.stroke();
+
+    const cRad = degToRad(curDeg);
+    const tipX = cx + Math.sin(cRad) * radius;
+    const tipY = cy + Math.cos(cRad) * radius;
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, 4.4, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = p.progressColor;
     ctx.stroke();
     ctx.globalAlpha = 1;
   }
@@ -554,7 +735,7 @@ function drawMotionArc(
   if (phase === 'ascending' || phase === 'descending') {
     const chevDeg = startDeg + (goalDeg - startDeg) * 0.52;
     const chevRad = degToRad(chevDeg);
-    const chevR = radius + 13;
+    const chevR = radius + 19;
     const chevX = cx + Math.sin(chevRad) * chevR;
     const chevY = cy + Math.cos(chevRad) * chevR;
     let tangentAngle = Math.atan2(-Math.sin(chevRad), Math.cos(chevRad));
@@ -811,9 +992,25 @@ function drawAthleticTankTorsoFront(
     ctx.stroke();
   }
 
+  // Subtle athletic collar trim & center contour seam
+  ctx.strokeStyle = p.topHighlight;
+  ctx.lineWidth = 1.4;
+  ctx.globalAlpha = 0.65;
+  ctx.beginPath();
+  ctx.moveTo(cx - 12, topY - 1);
+  ctx.quadraticCurveTo(cx, topY + 9, cx + 12, topY - 1);
+  ctx.stroke();
+  ctx.lineWidth = 0.9;
+  ctx.globalAlpha = 0.35;
+  ctx.beginPath();
+  ctx.moveTo(cx, topY + 12);
+  ctx.lineTo(cx, hipY - 15);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
   // Subtle waist band accent line
   ctx.fillStyle = p.progressColor;
-  ctx.globalAlpha = 0.5;
+  ctx.globalAlpha = 0.65;
   ctx.fillRect(cx - 19, hipY - 13, 38, 2.5);
   ctx.restore();
 }
@@ -1305,12 +1502,34 @@ export function renderExerciseScene(
         ctx.save();
         ctx.setLineDash([5, 7]);
         ctx.strokeStyle = p.trackColor;
-        ctx.lineWidth = 2.8;
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
         ctx.moveTo(sWx, sWy);
         ctx.quadraticCurveTo((sWx + gWx) * 0.5 + 8, Math.min(sWy, gWy) + 10, gWx, gWy);
         ctx.stroke();
         ctx.setLineDash([]);
+
+        // Live filled trajectory progress stroke along quadratic path
+        if (frac > 0.03) {
+          const cpx = (sWx + gWx) * 0.5 + 8;
+          const cpy = Math.min(sWy, gWy) + 10;
+          ctx.strokeStyle = p.progressColor;
+          ctx.lineWidth = 3.4;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sWx, sWy);
+          const steps = 12;
+          const maxStep = Math.max(1, Math.round(steps * frac));
+          for (let i = 1; i <= maxStep; i += 1) {
+            const t = (i / steps);
+            const omt = 1 - t;
+            const px = omt * omt * sWx + 2 * omt * t * cpx + t * t * gWx;
+            const py = omt * omt * sWy + 2 * omt * t * cpy + t * t * gWy;
+            ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+
         if (phase === 'ascending' || phase === 'descending') {
           const ang = Math.atan2(gWy - sWy, gWx - sWx) + (phase === 'descending' ? Math.PI : 0);
           drawDirectionalChevron(ctx, (sWx + gWx) * 0.5, (sWy + gWy) * 0.5 - 12, ang, p);
@@ -1373,14 +1592,27 @@ export function renderExerciseScene(
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Horizontal eye-level sightline
+        // Horizontal eye-level sightline + live retraction progress track
         ctx.strokeStyle = p.trackColor;
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 2;
         ctx.globalAlpha = 0.55;
         ctx.beginPath();
         ctx.moveTo(222, targetEarY + 6);
         ctx.lineTo(310, targetEarY + 6);
         ctx.stroke();
+
+        // Live filled retraction indicator bar between start & retracted ear position
+        if (frac > 0.03) {
+          ctx.strokeStyle = p.progressColor;
+          ctx.lineWidth = 3.4;
+          ctx.lineCap = 'round';
+          ctx.globalAlpha = 0.92;
+          ctx.beginPath();
+          ctx.moveTo(198, targetEarY + 2);
+          ctx.lineTo(198 + shiftX, targetEarY + 2);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
 
         // Retraction chevron arrow
         if (phase === 'ascending' || phase === 'descending') {
@@ -1518,6 +1750,22 @@ export function renderExerciseScene(
 
       if (showGuides) {
         drawTargetRing(ctx, meetX, meetY, isHold, p, 10.5);
+        // Concentric contact ripple pulse at fingertip touch point
+        if (isHold) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(meetX, meetY, 26, 0, Math.PI * 2);
+          ctx.strokeStyle = p.targetHold;
+          ctx.lineWidth = 1.6;
+          ctx.globalAlpha = 0.45;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(meetX, meetY, 34, 0, Math.PI * 2);
+          ctx.lineWidth = 1.1;
+          ctx.globalAlpha = 0.22;
+          ctx.stroke();
+          ctx.restore();
+        }
       }
       break;
     }
@@ -1615,6 +1863,26 @@ export function renderExerciseScene(
         ctx.quadraticCurveTo(176, 46, 195, 22);
         ctx.stroke();
         ctx.setLineDash([]);
+
+        // Live filled ascent trajectory progress
+        if (frac > 0.03) {
+          ctx.strokeStyle = p.progressColor;
+          ctx.lineWidth = 3.4;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(136, 74);
+          const steps = 12;
+          const maxStep = Math.max(1, Math.round(steps * frac));
+          for (let i = 1; i <= maxStep; i += 1) {
+            const t = i / steps;
+            const omt = 1 - t;
+            const px = omt * omt * 136 + 2 * omt * t * 176 + t * t * 195;
+            const py = omt * omt * 74 + 2 * omt * t * 46 + t * t * 22;
+            ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+
         if (phase === 'ascending' || phase === 'descending') {
           drawDirectionalChevron(
             ctx,

@@ -157,7 +157,11 @@ impl CueSpeechQueue {
     }
 
     fn record_code(&mut self, code: &str, now_ms: f64) {
-        if !code.is_empty() {
+        if self.last_enqueued_ms.len() >= 128 {
+            self.last_enqueued_ms
+                .retain(|_, &mut ts| now_ms >= ts && (now_ms - ts) < 60_000.0);
+        }
+        if !code.is_empty() && self.last_enqueued_ms.len() < 128 {
             self.last_enqueued_ms.insert(code.to_string(), now_ms);
         }
     }

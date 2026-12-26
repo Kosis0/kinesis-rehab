@@ -147,6 +147,16 @@ pub struct RecordPromRequestDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct PromDto {
+    pub id: String,
+    pub profile_id: String,
+    pub prom_kind: String,
+    pub recorded_at: String,
+    pub score: f64,
+    pub payload_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct ImportPrescriptionResultDto {
     pub id: String,
     pub clinician_trusted: bool,

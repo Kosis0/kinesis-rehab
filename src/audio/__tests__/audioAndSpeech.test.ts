@@ -734,13 +734,9 @@ describe('SpeechBridge', () => {
     spoken[0]?.onerror?.();
     expect(bridge.getStatus().speaking).toBe(true); // stale callback ignored
 
-    // Finish safety cue -> drains queued c2
+    // Safety pause preempts active speech AND clears stale queued cues.
     spoken[1]?.onend?.();
-    expect(synth.speak).toHaveBeenCalledTimes(3);
-    expect(spoken[2]?.text).toBe('Good posture');
-
-    // Finish c2 -> speaking false, echoSuppressed true for 250 ms hangover
-    spoken[2]?.onend?.();
+    expect(synth.speak).toHaveBeenCalledTimes(2);
     expect(bridge.getStatus().speaking).toBe(false);
     expect(bridge.getStatus().echoSuppressed).toBe(true);
 
@@ -752,7 +748,7 @@ describe('SpeechBridge', () => {
     // Muting suppresses new cues
     await bridge.setMuted(true);
     await bridge.speakCue({ code: 'c4', text: 'Muted cue', priority: 'info' });
-    expect(synth.speak).toHaveBeenCalledTimes(3);
+    expect(synth.speak).toHaveBeenCalledTimes(2);
     expect(statuses.at(-1)?.muted).toBe(true);
 
     bridge.dispose();

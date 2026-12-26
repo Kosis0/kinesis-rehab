@@ -12,13 +12,42 @@ const CONFIDENTIALITY_SYSTEM: &str = "http://terminology.hl7.org/CodeSystem/v3-C
 /// Replaces non-finite floats (`NaN`, `±Inf`) with `0.0` so JSON serialization never emits `null`.
 pub(crate) fn sanitize_f64(v: f64) -> f64 {
     if v.is_finite() {
-        v
+        v.clamp(-1e6, 1e6)
     } else {
         0.0
     }
 }
 
-/// Derives a deterministic RFC 4122 UUIDv5-style `urn:uuid:...` URI using SHA-256.
+fn strip_xml_illegal_chars(s: &str) -> String {
+    s.chars()
+        .filter(|&c| !matches!(c as u32, 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F))
+        .collect()
+}
+
+fn is_valid_rfc3339(ts: &str) -> bool {
+    let b = ts.as_bytes();
+    b.len() >= 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && (b[10] == b'T' || b[10] == b't')
+        && b[13] == b':'
+        && b[16] == b':'
+        && (ts.ends_with('Z')
+            || ts.ends_with('z')
+            || (b.len() >= 25 && (b[b.len() - 6] == b'+' || b[b.len() - 6] == b'-')))
+}
+
+fn normalize_instant(ts: &str) -> String {
+    if is_valid_rfc3339(ts) {
+        ts.to_string()
+    } else if ts.len() == 10 && ts.as_bytes()[4] == b'-' && ts.as_bytes()[7] == b'-' {
+        format!("{ts}T00:00:00Z")
+    } else {
+        "1970-01-01T00:00:00Z".to_string()
+    }
+}
+
+/// Derives a deterministic RFC 9562 UUIDv8 `urn:uuid:...` URI using SHA-256.
 fn deterministic_urn_uuid(namespace: &str, name: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(namespace.as_bytes());
@@ -27,8 +56,8 @@ fn deterministic_urn_uuid(namespace: &str, name: &str) -> String {
     let digest = hasher.finalize();
     let mut b = [0u8; 16];
     b.copy_from_slice(&digest[..16]);
-    b[6] = (b[6] & 0x0f) | 0x50; // version 5
-    b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 variant
+    b[6] = (b[6] & 0x0f) | 0x80; // RFC 9562 version 8 (custom SHA-256)
+    b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122/9562 variant
     format!(
         "urn:uuid:{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
@@ -66,7 +95,8 @@ pub fn build_fhir_r4_bundle(input: &ClinicalReportInput) -> Value {
     let mut observation_refs = Vec::new();
     let mut session_lookup: HashMap<&str, (String, &str)> = HashMap::new();
 
-    let escaped_alias = escape_html(&input.patient_alias);
+    let escaped_alias = escape_html(&strip_xml_illegal_chars(&input.patient_alias));
+    let bundle_instant = normalize_instant(&input.generated_at_iso);
     entries.push(json!({
         "fullUrl": patient_ref,
         "resource": {
@@ -292,9 +322,27 @@ pub fn build_fhir_r4_bundle(input: &ClinicalReportInput) -> Value {
                 )
             }]
         });
+        if let Some(nprs) = ev.user_nprs {
+            resource["valueQuantity"] = json!({
+                "value": nprs.min(10),
+                "unit": "{score}",
+                "system": "http://unitsofmeasure.org",
+                "code": "{score}"
+            });
+        } else {
+            resource["dataAbsentReason"] = json!({
+                "coding": [{
+                    "system": "http://terminology.hl7.org/CodeSystem/data-absent-reason",
+                    "code": "not-asked",
+                    "display": "Not Asked"
+                }]
+            });
+        }
         if let Some((sess_urn, sess_iso)) = session_lookup.get(ev.session_id.as_str()) {
-            resource["effectiveDateTime"] = json!(sess_iso);
+            resource["effectiveDateTime"] = json!(normalize_instant(sess_iso));
             resource["derivedFrom"] = json!([{ "reference": sess_urn }]);
+        } else {
+            resource["effectiveDateTime"] = json!(bundle_instant);
         }
 
         entries.push(json!({
@@ -389,23 +437,15 @@ pub fn build_fhir_r4_bundle(input: &ClinicalReportInput) -> Value {
             "text": format!("KINESIS Home Exercise Summary — {}", input.protocol_name)
         },
         "subject": { "reference": patient_ref },
-        "issued": input.generated_at_iso,
+        "issued": bundle_instant,
         "result": observation_refs,
         "conclusion": conclusion
     });
     if !input.sessions.is_empty() {
-        let start = input
-            .sessions
-            .iter()
-            .map(|s| s.recorded_at_iso.as_str())
-            .min()
-            .unwrap_or(&input.generated_at_iso);
-        let end = input
-            .sessions
-            .iter()
-            .map(|s| s.recorded_at_iso.as_str())
-            .max()
-            .unwrap_or(&input.generated_at_iso);
+        let mut by_day = input.sessions.iter().collect::<Vec<_>>();
+        by_day.sort_by(|a, b| sanitize_f64(a.day_index).total_cmp(&sanitize_f64(b.day_index)));
+        let start = normalize_instant(&by_day[0].recorded_at_iso);
+        let end = normalize_instant(&by_day[by_day.len() - 1].recorded_at_iso);
         report["effectivePeriod"] = json!({ "start": start, "end": end });
     }
 
@@ -422,11 +462,11 @@ pub fn build_fhir_r4_bundle(input: &ClinicalReportInput) -> Value {
             "value": bundle_id
         },
         "meta": {
-            "lastUpdated": input.generated_at_iso,
+            "lastUpdated": bundle_instant,
             "security": security_restricted()
         },
         "type": "collection",
-        "timestamp": input.generated_at_iso,
+        "timestamp": bundle_instant,
         "entry": entries
     })
 }
@@ -510,6 +550,27 @@ pub fn validate_fhir_bundle(bundle: &Value) -> Result<(), Vec<String>> {
                     errors.push(format!(
                         "entry[{idx}] Observation.valueQuantity.value must be a non-null number"
                     ));
+                }
+                if vq.get("system").and_then(Value::as_str) == Some("http://unitsofmeasure.org")
+                    && vq
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                {
+                    errors.push(format!(
+                        "entry[{idx}] Observation.valueQuantity.code is required with UCUM system"
+                    ));
+                }
+            }
+            if let Some(comps) = res.get("component").and_then(Value::as_array) {
+                for (cidx, comp) in comps.iter().enumerate() {
+                    if let Some(vq) = comp.get("valueQuantity") {
+                        if !vq.get("value").is_some_and(Value::is_number) {
+                            errors.push(format!(
+                                "entry[{idx}].component[{cidx}].valueQuantity.value must be a non-null number"
+                            ));
+                        }
+                    }
                 }
             }
         }

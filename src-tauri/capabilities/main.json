@@ -3,6 +3,6 @@
   "identifier": "main-capability",
   "description": "Least-privilege capability for the KINESIS main window across target platforms",
   "windows": ["main"],
-  "platforms": ["windows", "android", "iOS", "macOS"],
+  "platforms": ["windows", "linux", "android", "iOS", "macOS"],
   "permissions": ["core:default"]
 }
