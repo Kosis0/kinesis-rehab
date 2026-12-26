@@ -24,6 +24,15 @@ function attachAllowedOriginGuard(page: Page): string[] {
 }
 
 async function assertNoAxeViolations(page: Page, contextLabel: string) {
+  await page.evaluate(async () => {
+    const finiteAnimations = document
+      .getAnimations({ subtree: true })
+      .filter((a) => {
+        const timing = a.effect?.getComputedTiming();
+        return Boolean(timing && Number.isFinite(timing.iterations) && a.playState === 'running');
+      });
+    await Promise.allSettled(finiteAnimations.map((a) => a.finished));
+  });
   const results = await new AxeBuilder({ page })
     .withTags(WCAG_TAGS)
     .analyze();
